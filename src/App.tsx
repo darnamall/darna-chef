@@ -170,84 +170,64 @@ function DarnaChefApp() {
     saveLocal('likedIds', likedIds);
   }, [likedIds]);
 
-  // Boot Firestore connection check & Auth state listener.
-  // Admin verification is deliberately isolated from the rest of cloud sync:
-  // a pantry/profile query failure must never hide the owner dashboard.
+  // Boot Firestore connection check & Auth state listener
   useEffect(() => {
     testConnection();
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFbUser(user);
       setAuthReady(true);
 
-      if (!user) {
+      if (user) {
+        try {
+          let cloudProfile = await fetchUserProfile(user.uid);
+          if (!cloudProfile) {
+            const localPref = loadLocal<UserProfile>('profile', DEFAULT_LOCAL_PROFILE);
+            cloudProfile = {
+              ...localPref,
+              uid: user.uid,
+              displayName: user.displayName || localPref.displayName || 'DARNA User',
+            };
+            await saveUserProfileToCloud(cloudProfile, true);
+          }
+          setProfile(cloudProfile);
+
+          const [cPantry, cTx, cShop, cPlans, cFollows, cMySugs, adminDocOk] = await Promise.all([
+            fetchPantryItems(user.uid),
+            fetchPantryTransactions(user.uid),
+            fetchShoppingItems(user.uid),
+            fetchMealPlans(user.uid),
+            fetchFollows(user.uid),
+            fetchMySuggestions(user.uid).catch(() => []),
+            checkIsAdminRecord(user.uid),
+          ]);
+          setPantry(cPantry);
+          setTransactions(cTx);
+          setShopping(cShop);
+          setMealPlans(cPlans);
+          setFollowedUids(cFollows);
+          setMySuggestions(cMySugs);
+
+          // Server-side cryptographic verification of Owner Admin ID token (never frontend email compare)
+          let serverAuthorized = false;
+          try {
+            const idToken = await user.getIdToken();
+            const statusResp = await fetch(`${API_BASE_URL}/api/admin/status`, {
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            if (statusResp.ok) {
+              const statusData = await statusResp.json() as { authorized?: boolean };
+              serverAuthorized = Boolean(statusData.authorized);
+            }
+          } catch {
+            serverAuthorized = false;
+          }
+          setIsOwnerAdmin(serverAuthorized || adminDocOk);
+        } catch (err) {
+          console.error('[DARNA CHEF Cloud Sync]', err);
+        }
+      } else {
         setIsOwnerAdmin(false);
         setMySuggestions([]);
-        return;
-      }
-
-      setIsOwnerAdmin(false);
-
-      // Resolve owner access independently from profile, pantry, and recipe loading.
-      void (async () => {
-        try {
-          const [adminDocOk, serverAuthorized] = await Promise.all([
-            checkIsAdminRecord(user.uid).catch(() => false),
-            (async () => {
-              try {
-                const idToken = await user.getIdToken();
-                const statusResp = await fetch(`${API_BASE_URL}/api/admin/status`, {
-                  headers: { Authorization: `Bearer ${idToken}` },
-                });
-                if (!statusResp.ok) return false;
-                const statusData = await statusResp.json() as { authorized?: boolean };
-                return Boolean(statusData.authorized);
-              } catch {
-                return false;
-              }
-            })(),
-          ]);
-
-          // Ignore a late result if the user signed out or changed accounts meanwhile.
-          if (auth.currentUser?.uid === user.uid) {
-            setIsOwnerAdmin(serverAuthorized || adminDocOk);
-          }
-        } catch (err) {
-          console.error('[DARNA CHEF Admin Verification]', err);
-          if (auth.currentUser?.uid === user.uid) setIsOwnerAdmin(false);
-        }
-      })();
-
-      // Load the user's application data separately; failures here do not affect admin access.
-      try {
-        let cloudProfile = await fetchUserProfile(user.uid);
-        if (!cloudProfile) {
-          const localPref = loadLocal<UserProfile>('profile', DEFAULT_LOCAL_PROFILE);
-          cloudProfile = {
-            ...localPref,
-            uid: user.uid,
-            displayName: user.displayName || localPref.displayName || 'DARNA User',
-          };
-          await saveUserProfileToCloud(cloudProfile, true);
-        }
-        setProfile(cloudProfile);
-
-        const [cPantry, cTx, cShop, cPlans, cFollows, cMySugs] = await Promise.all([
-          fetchPantryItems(user.uid),
-          fetchPantryTransactions(user.uid),
-          fetchShoppingItems(user.uid),
-          fetchMealPlans(user.uid),
-          fetchFollows(user.uid),
-          fetchMySuggestions(user.uid).catch(() => []),
-        ]);
-        if (auth.currentUser?.uid !== user.uid) return;
-        setPantry(cPantry);
-        setTransactions(cTx);
-        setShopping(cShop);
-        setMealPlans(cPlans);
-        setFollowedUids(cFollows);
-        setMySuggestions(cMySugs);
-      } catch (err) {
-        console.error('[DARNA CHEF Cloud Sync]', err);
       }
     });
     return () => unsub();
