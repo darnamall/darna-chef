@@ -27,16 +27,11 @@ export default defineConfig(() => {
           lang: 'ar-TN',
           icons: [
             {
+              // Use the real bundled brand artwork. Its source file is 1254x1254.
               src: '/assets/aistudio/file_0000000026989210b281feb4912bf610_b2d44cb7.png',
-              sizes: '512x512',
+              sizes: '1254x1254',
               type: 'image/png',
               purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable.svg',
-              sizes: '512x512',
-              type: 'image/svg+xml',
-              purpose: 'maskable',
             },
           ],
         },
