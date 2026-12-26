@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { API_BASE_URL } from './lib/api';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BookOpen,
@@ -210,7 +211,7 @@ function DarnaChefApp() {
           let serverAuthorized = false;
           try {
             const idToken = await user.getIdToken();
-            const statusResp = await fetch('/api/admin/status', {
+            const statusResp = await fetch(`${API_BASE_URL}/api/admin/status`, {
               headers: { Authorization: `Bearer ${idToken}` },
             });
             if (statusResp.ok) {
@@ -255,7 +256,7 @@ function DarnaChefApp() {
     const lon = overrideLon ?? cityObj.lon;
 
     try {
-      const wRes = await fetch(`/api/weather?lat=${lat}&lon=${lon}`);
+      const wRes = await fetch(`${API_BASE_URL}/api/weather?lat=${lat}&lon=${lon}`);
       const wData = await wRes.json();
       setWeather(wData);
     } catch {
@@ -263,7 +264,7 @@ function DarnaChefApp() {
     }
 
     try {
-      const pRes = await fetch(`/api/prayer-times?city=${encodeURIComponent(cityObj.apiCity)}&country=Tunisia`);
+      const pRes = await fetch(`${API_BASE_URL}/api/prayer-times?city=${encodeURIComponent(cityObj.apiCity)}&country=Tunisia`);
       const pData = await pRes.json();
       setPrayerTimes(pData);
     } catch {
