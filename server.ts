@@ -10,6 +10,26 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+
+// Permit browser API calls from the standalone GitHub Pages custom domain.
+// Keep the allowlist narrow; no wildcard CORS is used.
+const allowedOrigins = new Set([
+  'https://chef.darnamall.tn',
+  'http://localhost:5173',
+]);
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && allowedOrigins.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
+  }
+  next();
+});
 app.use(express.json({ limit: '6mb' }));
 
 const PORT = Number(process.env.PORT) || 3000;
