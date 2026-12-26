@@ -4,6 +4,7 @@ import { ChatMessage, PantryItem, UserProfile } from '../types';
 import { getTranslations } from '../i18n/translations';
 import { BrandLogo } from './BrandLogo';
 import { isExpiringSoon } from '../lib/calculations';
+import { API_BASE_URL } from '../lib/api';
 
 interface AIChefDrawerProps {
   isOpen: boolean;
@@ -77,7 +78,7 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
     setLoading(true);
 
     try {
-      const response = await fetch('/api/chef/chat', {
+      const response = await fetch(`${API_BASE_URL}/api/chef/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
