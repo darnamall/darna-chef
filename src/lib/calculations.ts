@@ -10,13 +10,10 @@ import {
   Unit,
 } from '../types';
 
+import { resolveCanonicalKey } from './ingredientSynonyms';
+
 export function normalizeIngredientKey(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[\u064B-\u0652]/g, '') // strip Arabic diacritics
-    .replace(/[^a-z0-9\u0600-\u06FF]+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'item';
+  return resolveCanonicalKey(value);
 }
 
 // Convert compatible units to a base unit for accurate math
@@ -121,9 +118,16 @@ export function calculateRecipeAvailability(
   const pantryByKey = new Map<string, PantryItem[]>();
   for (const item of pantry) {
     if (item.quantity <= 0) continue;
-    const list = pantryByKey.get(item.normalizedKey) || [];
-    list.push(item);
-    pantryByKey.set(item.normalizedKey, list);
+    const keys = new Set([
+      item.normalizedKey,
+      resolveCanonicalKey(item.normalizedKey),
+      resolveCanonicalKey(item.name),
+    ]);
+    for (const k of keys) {
+      const list = pantryByKey.get(k) || [];
+      if (!list.includes(item)) list.push(item);
+      pantryByKey.set(k, list);
+    }
   }
 
   let matchedCount = 0;
@@ -133,7 +137,12 @@ export function calculateRecipeAvailability(
   for (const ing of recipe.ingredients) {
     const requiredQty = scaleIngredientQuantity(ing.quantity, recipe.servings, targetServings);
     const reqBase = toBaseUnit(requiredQty, ing.unit);
-    const candidates = pantryByKey.get(ing.normalizedKey) || [];
+    const candidates =
+      pantryByKey.get(ing.normalizedKey) ||
+      pantryByKey.get(resolveCanonicalKey(ing.normalizedKey)) ||
+      pantryByKey.get(resolveCanonicalKey(ing.name.fr)) ||
+      pantryByKey.get(resolveCanonicalKey(ing.name.tn)) ||
+      [];
 
     let availableInGroup = 0;
     let hasExpiring = false;

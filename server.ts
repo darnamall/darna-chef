@@ -15,6 +15,15 @@ import type {
   FunctionDeclaration,
   LiveServerMessage,
 } from '@google/genai';
+import {
+  executePantryTool,
+  readPantryFromFirestore,
+} from './serverPantry.ts';
+import type {
+  PantryReceipt,
+  RecipeSummaryForMatch,
+  ServerPantryItem,
+} from './serverPantry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -322,6 +331,195 @@ interface LiveSessionInitPayload {
   activeRecipe?: LiveRecipePayload | null;
 }
 
+const PANTRY_TOOL_NAMES = new Set([
+  'getPantry',
+  'searchPantry',
+  'checkPantryIngredient',
+  'addPantryItem',
+  'updatePantryItem',
+  'consumePantryItem',
+  'returnPantryItem',
+  'removePantryItem',
+  'findRecipesFromPantry',
+]);
+
+const PANTRY_TOOL_SPECS: Array<{
+  name: string;
+  description: string;
+  parameters: {
+    type: string;
+    properties: Record<string, { type: string; description: string; enum?: string[] }>;
+    required?: string[];
+  };
+}> = [
+  {
+    name: 'getPantry',
+    description:
+      'Read all ingredients currently saved in the authenticated user pantry in Firestore, separating available items and out-of-stock items. Always call this when asked what is in the pantry or storage.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'searchPantry',
+    description:
+      'Search the user pantry in Firestore by ingredient name in Tunisian Arabic (Derja), Modern Standard Arabic, French, or English.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Ingredient name to search for.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'checkPantryIngredient',
+    description:
+      'Check if a specific ingredient is available in Firestore and whether the saved quantity is sufficient for a required amount.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name.' },
+        requiredQuantity: { type: 'number', description: 'Optional required amount to check against stock.' },
+        requiredUnit: {
+          type: 'string',
+          description: 'Unit for requiredQuantity (g, kg, ml, l, piece, pack, tbsp, tsp, cup).',
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'addPantryItem',
+    description:
+      'Add newly purchased or stocked ingredients to the user pantry in Firestore (merges compatible quantities automatically to prevent duplicates). NEVER invent a quantity; ask the user if unknown.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name (keep user language or clear common name).' },
+        quantity: { type: 'number', description: 'Positive numeric quantity to add.' },
+        unit: {
+          type: 'string',
+          description: 'Unit: g, kg, ml, l, piece, pack, tbsp, tsp, cup.',
+        },
+        category: {
+          type: 'string',
+          description: 'Optional category: produce, meat, dairy, pantry, spices, bakery, beverages.',
+        },
+        source: {
+          type: 'string',
+          enum: ['purchase', 'manual_add'],
+          description: 'Use purchase when user bought groceries, otherwise manual_add.',
+        },
+        expirationDate: { type: 'string', description: 'Optional YYYY-MM-DD expiration date.' },
+      },
+      required: ['name', 'quantity', 'unit'],
+    },
+  },
+  {
+    name: 'consumePantryItem',
+    description:
+      'Deduct ingredients actually used during cooking from the user pantry in Firestore. Never deduct more than available silently; if tool reports insufficient_stock, ask the user.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name used.' },
+        quantity: { type: 'number', description: 'Positive numeric quantity used.' },
+        unit: {
+          type: 'string',
+          description: 'Unit used: g, kg, ml, l, piece, pack, tbsp, tsp, cup.',
+        },
+        duringCooking: { type: 'boolean', description: 'True if used while actively cooking a recipe.' },
+        note: { type: 'string', description: 'Optional short cooking note.' },
+      },
+      required: ['name', 'quantity', 'unit'],
+    },
+  },
+  {
+    name: 'returnPantryItem',
+    description:
+      'Return leftover unused ingredients back into the user pantry in Firestore and record the adjustment.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name returned.' },
+        quantity: { type: 'number', description: 'Positive numeric leftover quantity returned.' },
+        unit: {
+          type: 'string',
+          description: 'Unit: g, kg, ml, l, piece, pack, tbsp, tsp, cup.',
+        },
+      },
+      required: ['name', 'quantity', 'unit'],
+    },
+  },
+  {
+    name: 'updatePantryItem',
+    description:
+      'Set an exact corrected quantity or unit for an existing pantry item in Firestore.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name or ID to update.' },
+        quantity: { type: 'number', description: 'Exact new non-negative quantity.' },
+        unit: { type: 'string', description: 'Optional unit: g, kg, ml, l, piece, pack, tbsp, tsp, cup.' },
+        expirationDate: { type: 'string', description: 'Optional YYYY-MM-DD expiration date.' },
+      },
+      required: ['name', 'quantity'],
+    },
+  },
+  {
+    name: 'removePantryItem',
+    description:
+      'Permanently delete an ingredient entry from the user pantry in Firestore. ALWAYS set confirmed=false first unless the user explicitly confirmed deletion.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Ingredient name or ID.' },
+        confirmed: { type: 'boolean', description: 'True ONLY after user explicitly confirmed permanent removal.' },
+      },
+      required: ['name', 'confirmed'],
+    },
+  },
+  {
+    name: 'findRecipesFromPantry',
+    description:
+      'Match the user actual Firestore pantry inventory against the DARNA CHEF recipe catalog and report best recipes plus exact missing ingredients. Always call this when asked what to cook with available ingredients.',
+    parameters: { type: 'object', properties: {} },
+  },
+];
+
+const INTERACTION_PANTRY_TOOLS = PANTRY_TOOL_SPECS.map((t) => ({
+  type: 'function' as const,
+  name: t.name,
+  description: t.description,
+  parameters: t.parameters,
+}));
+
+function mapJsonTypeToGenaiType(t: string): Type {
+  if (t === 'number') return Type.NUMBER;
+  if (t === 'boolean') return Type.BOOLEAN;
+  if (t === 'object') return Type.OBJECT;
+  return Type.STRING;
+}
+
+const LIVE_PANTRY_TOOLS: FunctionDeclaration[] = PANTRY_TOOL_SPECS.map((t) => {
+  const properties: Record<string, { type: Type; description: string; enum?: string[] }> = {};
+  for (const [k, v] of Object.entries(t.parameters.properties)) {
+    properties[k] = {
+      type: mapJsonTypeToGenaiType(v.type),
+      description: v.description,
+      ...(v.enum ? { enum: v.enum } : {}),
+    };
+  }
+  return {
+    name: t.name,
+    description: t.description,
+    parameters: {
+      type: Type.OBJECT,
+      properties,
+      ...(t.parameters.required ? { required: t.parameters.required } : {}),
+    },
+  };
+});
+
 const LIVE_COOKING_TOOLS: FunctionDeclaration[] = [
   {
     name: 'advanceStep',
@@ -368,7 +566,59 @@ const LIVE_COOKING_TOOLS: FunctionDeclaration[] = [
       'Stop speaking immediately and put Haya into quiet wake-word standby when the user asks her to be quiet, stop talking, or stay silent.',
     parameters: { type: Type.OBJECT, properties: {} },
   },
+  ...LIVE_PANTRY_TOOLS,
 ];
+
+function sanitizeRecipeCatalog(raw: unknown): RecipeSummaryForMatch[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RecipeSummaryForMatch[] = [];
+  for (const r of raw.slice(0, 140)) {
+    if (!r || typeof r !== 'object') continue;
+    const rec = r as Record<string, unknown>;
+    const title = typeof rec.title === 'string' ? rec.title.trim().slice(0, 120) : '';
+    const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 100) : '';
+    if (!title || !id || !Array.isArray(rec.ingredients)) continue;
+    const ingredients: RecipeSummaryForMatch['ingredients'] = [];
+    for (const ing of rec.ingredients.slice(0, 25)) {
+      if (!ing || typeof ing !== 'object') continue;
+      const gi = ing as Record<string, unknown>;
+      const qty = Number(gi.quantity);
+      const name = typeof gi.name === 'string' ? gi.name.trim().slice(0, 80) : '';
+      const normalizedKey = typeof gi.normalizedKey === 'string' ? gi.normalizedKey.trim().slice(0, 80) : name;
+      if (!name || !Number.isFinite(qty) || qty <= 0) continue;
+      ingredients.push({
+        normalizedKey,
+        name,
+        quantity: qty,
+        unit: (typeof gi.unit === 'string' ? gi.unit : 'piece') as RecipeSummaryForMatch['ingredients'][number]['unit'],
+      });
+    }
+    if (ingredients.length > 0) {
+      out.push({
+        id,
+        title,
+        cuisine: typeof rec.cuisine === 'string' ? rec.cuisine.slice(0, 40) : 'tunisian',
+        servings: Math.max(1, Math.min(30, Number(rec.servings) || 4)),
+        ingredients,
+      });
+    }
+  }
+  return out;
+}
+
+const PANTRY_TOOL_RULES = [
+  'FULL PANTRY ACCESS & SMART INVENTORY RULES:',
+  '- You HAVE real, authenticated access to the user\'s Firestore pantry through your pantry tools (getPantry, searchPantry, checkPantryIngredient, addPantryItem, consumePantryItem, returnPantryItem, updatePantryItem, removePantryItem, findRecipesFromPantry).',
+  '- NEVER say you do not have permission to access the pantry when the user is signed in. ALWAYS call the appropriate tool first!',
+  '- If a tool returns AUTH_REQUIRED, politely explain that they need to sign in with Google to read or save changes to their cloud pantry.',
+  '- Understand natural Tunisian Derja, Modern Standard Arabic, French, and English seamlessly (e.g. "نقصلي شوية زيت من المونة", "استعملت نص كيلو فارينة", "زيدلي كيلو سكر", "رجّع البيض للمونة", "قداش بقالّي من الحليب؟", "شنية ناقصني باش نعمل كعكة؟", "j\'ai utilisé deux tomates").',
+  '- When asked what is in the pantry or what they can cook, ALWAYS call getPantry or findRecipesFromPantry first and rely strictly on Firestore results — NEVER invent ingredients or quantities.',
+  '- When the user mentions buying, adding, using, deducting, returning leftovers, updating, or removing ingredients, execute the matching tool immediately if name and quantity are clear.',
+  '- If quantity is missing or ambiguous (e.g. "نقصلي شوية زيت" without an amount), ask the user for the exact amount before modifying Firestore.',
+  '- NEVER silently deduct more than available; if a tool reports insufficient_stock, unit_mismatch, or needs_confirmation, explain clearly and ask the user to confirm.',
+  '- NEVER claim an inventory change was saved until the tool explicitly returns savedToFirestore: true.',
+  '- Clearly distinguish between available items, items used, remaining amounts, newly purchased items, and out-of-stock items.',
+].join('\n');
 
 function buildHayaLiveSystemInstruction(payload: LiveSessionInitPayload): string {
   const lang = payload.language === 'tn' || payload.language === 'en' ? payload.language : 'fr';
@@ -395,6 +645,8 @@ function buildHayaLiveSystemInstruction(payload: LiveSessionInitPayload): string
     '- If you hear unrelated background chatter not addressed to cooking, stay brief and natural without interrupting unnecessarily.',
     '- Always stay anchored to the exact active recipe context below — never lose track of the current step, ingredients, or previous questions.',
     paceLine,
+    '',
+    PANTRY_TOOL_RULES,
   ];
 
   const userBits: string[] = [];
@@ -445,7 +697,64 @@ function buildHayaLiveSystemInstruction(payload: LiveSessionInitPayload): string
   return rules.filter(Boolean).join('\n');
 }
 
-// DARNA AI CHEF conversational endpoint (supports active recipe context for hands-free cooking)
+// Direct authenticated Pantry REST API (double-enforced: server token verification + Firestore rules)
+app.get('/api/pantry', async (req, res) => {
+  const verified = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!verified) {
+    return res.status(401).json({ error: 'UNAUTHENTICATED', message: 'Sign in with Google to access your pantry.' });
+  }
+  const rawToken = String(req.headers.authorization || '').slice(7).trim();
+  try {
+    const pantry = await readPantryFromFirestore(verified.uid, rawToken);
+    return res.json({
+      ok: true,
+      uid: verified.uid,
+      pantry,
+      available: pantry.filter((i) => i.quantity > 0),
+      outOfStock: pantry.filter((i) => i.quantity <= 0),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Unable to read pantry';
+    console.error('[DARNA CHEF GET /api/pantry error]', msg);
+    return res.status(502).json({ error: 'PANTRY_READ_FAILED', message: msg });
+  }
+});
+
+app.post('/api/pantry/action', async (req, res) => {
+  const verified = await verifyFirebaseIdToken(req.headers.authorization);
+  if (!verified) {
+    return res.status(401).json({ error: 'UNAUTHENTICATED', message: 'Sign in with Google to manage your pantry.' });
+  }
+  const rawToken = String(req.headers.authorization || '').slice(7).trim();
+  const { tool, args = {}, recipeCatalog, householdSize } = req.body ?? {};
+  if (typeof tool !== 'string' || !PANTRY_TOOL_NAMES.has(tool)) {
+    return res.status(400).json({ error: 'INVALID_TOOL', message: 'Unsupported pantry operation.' });
+  }
+  try {
+    const out = await executePantryTool(
+      verified.uid,
+      rawToken,
+      tool,
+      args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+      {
+        recipeCatalog: sanitizeRecipeCatalog(recipeCatalog),
+        householdSize: Number(householdSize) || 4,
+      }
+    );
+    return res.json({
+      ok: Boolean(out.result.ok),
+      result: out.result,
+      pantry: out.pantry,
+      receipt: out.receipt,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Pantry action failed';
+    console.error('[DARNA CHEF POST /api/pantry/action error]', msg);
+    return res.status(502).json({ error: 'PANTRY_ACTION_FAILED', message: msg });
+  }
+});
+
+// DARNA AI CHEF conversational endpoint with REAL authenticated Firestore pantry tools
 app.post('/api/chef/chat', async (req, res) => {
   const ai = getGeminiClient();
   if (!ai) {
@@ -463,21 +772,31 @@ app.post('/api/chef/chat', async (req, res) => {
       chefName = 'Haya',
       profileContext = {},
       activeRecipe = null,
+      recipeCatalog = [],
     } = req.body ?? {};
 
     if (!message || typeof message !== 'string' || message.trim().length === 0) {
       return res.status(400).json({ error: 'Message is required.' });
     }
 
+    // Cryptographically verify optional Firebase ID token on server — never trust client-supplied uid
+    const verified = await verifyFirebaseIdToken(req.headers.authorization);
+    const rawIdToken = verified && req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
+    const safeCatalog = sanitizeRecipeCatalog(recipeCatalog);
+    const householdSize = Number(profileContext.householdSize) || 4;
+
     const contextLines = [
       'User context:',
+      `- Authenticated for Firestore pantry tools: ${verified ? 'YES (real Firestore access enabled)' : 'NO (guest mode — ask user to sign in with Google before saving/reading cloud pantry)'}`,
       `- User name: ${String(profileContext.userName || '').slice(0, 60) || 'not provided'}`,
-      `- Household size: ${Number(profileContext.householdSize) || 4}`,
+      `- Household size: ${householdSize}`,
       `- Goal: ${String(profileContext.goal || 'balanced').slice(0, 40)}`,
       `- Dietary preferences: ${Array.isArray(profileContext.dietaryPreferences) ? profileContext.dietaryPreferences.slice(0, 15).join(', ') || 'none' : 'none'}`,
       `- Allergies to avoid: ${Array.isArray(profileContext.allergies) ? profileContext.allergies.slice(0, 20).join(', ') || 'none' : 'none'}`,
       `- City: ${String(profileContext.city || 'Tunis').slice(0, 60)}`,
-      `- Pantry items available: ${Array.isArray(profileContext.pantrySummary) ? profileContext.pantrySummary.slice(0, 30).join(', ') || 'not listed yet' : 'not listed yet'}`,
+      `- Cached pantry snapshot (for awareness only — call getPantry for authoritative Firestore data): ${Array.isArray(profileContext.pantrySummary) ? profileContext.pantrySummary.slice(0, 30).join(', ') || 'not listed yet' : 'not listed yet'}`,
       `- Expiring soon: ${Array.isArray(profileContext.expiringSoon) ? profileContext.expiringSoon.slice(0, 10).join(', ') || 'none' : 'none'}`,
     ];
 
@@ -507,36 +826,115 @@ app.post('/api/chef/chat', async (req, res) => {
       );
     }
 
-    const systemInstruction = `${getLangInstruction(language, chefName)}\n\n${contextLines.filter(Boolean).join('\n')}`;
+    const systemInstruction = `${getLangInstruction(language, chefName)}\n\n${PANTRY_TOOL_RULES}\n\n${contextLines.filter(Boolean).join('\n')}`;
 
     const safeHistory = Array.isArray(history) ? history.slice(-10) : [];
-    const inputParts: Array<{ type: 'user_input' | 'model_output'; content: Array<{ type: 'text'; text: string }> }> = [];
-
+    const inputSteps: Array<Record<string, unknown>> = [];
     for (const h of safeHistory) {
       if (h && typeof h.text === 'string' && h.text.trim()) {
-        inputParts.push({
+        inputSteps.push({
           type: h.role === 'model' ? 'model_output' : 'user_input',
           content: [{ type: 'text', text: h.text.slice(0, 1200) }],
         });
       }
     }
-    inputParts.push({
+    inputSteps.push({
       type: 'user_input',
       content: [{ type: 'text', text: message.slice(0, 2000) }],
     });
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: inputParts,
-      system_instruction: systemInstruction,
-      store: false,
-      generation_config: {
-        thinking_level: 'low',
-      },
-    });
+    // Stateless multi-step tool loop (`store: false` preserves privacy while keeping full thought/call signatures)
+    let latestPantry: ServerPantryItem[] | null = null;
+    const receipts: PantryReceipt[] = [];
+    let pantryMutated = false;
+    let finalReply = '';
+    const MAX_TOOL_ROUNDS = 4;
 
-    const reply = interaction.output_text?.trim() || '';
-    return res.json({ reply, chefName: String(chefName || 'Haya').slice(0, 40) });
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: inputSteps as unknown as Parameters<typeof ai.interactions.create>[0]['input'],
+        system_instruction: systemInstruction,
+        tools: INTERACTION_PANTRY_TOOLS,
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+
+      const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
+      const functionCalls = steps.filter(
+        (s): s is Extract<typeof s, { type: 'function_call' }> => s?.type === 'function_call'
+      );
+
+      if (functionCalls.length === 0) {
+        finalReply = interaction.output_text?.trim() || '';
+        break;
+      }
+
+      const resultSteps: Array<{ type: 'function_result'; call_id: string; name: string; result: string }> = [];
+      for (const call of functionCalls) {
+        const callName = String(call.name || '');
+        const callArgs = (call.arguments && typeof call.arguments === 'object'
+          ? call.arguments
+          : {}) as Record<string, unknown>;
+
+        let payload: Record<string, unknown>;
+        if (!verified || !rawIdToken) {
+          payload = {
+            ok: false,
+            error: 'AUTH_REQUIRED',
+            message: 'User is not signed in. Politely ask them to sign in with Google to access or update their saved Firestore pantry.',
+          };
+        } else if (PANTRY_TOOL_NAMES.has(callName)) {
+          try {
+            const executed = await executePantryTool(verified.uid, rawIdToken, callName, callArgs, {
+              recipeCatalog: safeCatalog,
+              householdSize,
+            });
+            payload = executed.result;
+            if (executed.pantry) {
+              latestPantry = executed.pantry;
+            }
+            if (executed.receipt) {
+              receipts.push(executed.receipt);
+              if (
+                executed.receipt.ok &&
+                ['add', 'update', 'consume', 'return', 'remove'].includes(executed.receipt.action)
+              ) {
+                pantryMutated = true;
+              }
+            }
+          } catch (toolErr) {
+            payload = {
+              ok: false,
+              error: 'FIRESTORE_ERROR',
+              message: toolErr instanceof Error ? toolErr.message : 'Firestore operation failed.',
+            };
+          }
+        } else {
+          payload = { ok: false, error: 'UNKNOWN_TOOL', message: `Unhandled tool: ${callName}` };
+        }
+
+        resultSteps.push({
+          type: 'function_result',
+          call_id: String(call.id || ''),
+          name: callName,
+          result: JSON.stringify(payload),
+        });
+      }
+
+      inputSteps.push(...(steps as Array<Record<string, unknown>>), ...resultSteps);
+      finalReply = interaction.output_text?.trim() || finalReply;
+    }
+
+    return res.json({
+      reply: finalReply,
+      chefName: String(chefName || 'Haya').slice(0, 40),
+      pantryMutated,
+      ...(latestPantry ? { pantry: latestPantry } : {}),
+      receipts,
+    });
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : 'Unknown error';
     console.error('[DARNA CHEF /api/chef/chat error]', errMsg);
@@ -1163,7 +1561,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   const server = http.createServer(app);
-  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 });
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
   const activeLiveByIp = new Map<string, number>();
 
   server.on('upgrade', (req, socket, head) => {
@@ -1200,6 +1598,9 @@ export class ErrorOverlay extends HTMLElement {}
     activeLiveByIp.set(ipKey, (activeLiveByIp.get(ipKey) || 0) + 1);
 
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let wsAuth: { uid: string; token: string } | null = null;
+    let wsRecipeCatalog: RecipeSummaryForMatch[] = [];
+    let wsHouseholdSize = 4;
     let isStarting = false;
     let closed = false;
     let idleTimer: NodeJS.Timeout | null = null;
@@ -1270,6 +1671,14 @@ export class ErrorOverlay extends HTMLElement {}
 
       const type = String(msg.type || '');
 
+      if (type === 'auth_refresh' && typeof msg.authToken === 'string') {
+        const verified = await verifyFirebaseIdToken(`Bearer ${msg.authToken}`);
+        if (verified) {
+          wsAuth = { uid: verified.uid, token: msg.authToken.trim() };
+        }
+        return;
+      }
+
       if (type === 'start') {
         if (isStarting || liveSession) return;
         const liveAi = getGeminiAudioClient();
@@ -1283,14 +1692,26 @@ export class ErrorOverlay extends HTMLElement {}
         }
         isStarting = true;
         try {
+          if (typeof msg.authToken === 'string' && msg.authToken.trim()) {
+            const verified = await verifyFirebaseIdToken(`Bearer ${msg.authToken.trim()}`);
+            if (verified) {
+              wsAuth = { uid: verified.uid, token: msg.authToken.trim() };
+            }
+          }
+          if (msg.recipeCatalog) {
+            wsRecipeCatalog = sanitizeRecipeCatalog(msg.recipeCatalog);
+          }
+          const profileCtx =
+            msg.profileContext && typeof msg.profileContext === 'object'
+              ? (msg.profileContext as LiveSessionInitPayload['profileContext'])
+              : undefined;
+          wsHouseholdSize = Number(profileCtx?.householdSize) || 4;
+
           const initPayload: LiveSessionInitPayload = {
             language: typeof msg.language === 'string' ? msg.language : 'fr',
             chefName: typeof msg.chefName === 'string' ? msg.chefName : 'Haya',
             pace: msg.pace === 'slow' || msg.pace === 'fast' ? msg.pace : 'normal',
-            profileContext:
-              msg.profileContext && typeof msg.profileContext === 'object'
-                ? (msg.profileContext as LiveSessionInitPayload['profileContext'])
-                : undefined,
+            profileContext: profileCtx,
             activeRecipe:
               msg.activeRecipe && typeof msg.activeRecipe === 'object'
                 ? (msg.activeRecipe as LiveRecipePayload)
@@ -1333,6 +1754,52 @@ export class ErrorOverlay extends HTMLElement {}
                 for (const call of message.toolCall?.functionCalls ?? []) {
                   const safeName = String(call.name || '');
                   const safeArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
+                  if (PANTRY_TOOL_NAMES.has(safeName)) {
+                    void (async () => {
+                      let resultPayload: Record<string, unknown>;
+                      if (!wsAuth) {
+                        resultPayload = {
+                          ok: false,
+                          error: 'AUTH_REQUIRED',
+                          message: 'User is not signed in. Politely ask them to sign in with Google to access or update their saved Firestore pantry.',
+                        };
+                      } else {
+                        try {
+                          const out = await executePantryTool(wsAuth.uid, wsAuth.token, safeName, safeArgs, {
+                            recipeCatalog: wsRecipeCatalog,
+                            householdSize: wsHouseholdSize,
+                          });
+                          resultPayload = out.result;
+                          if (out.pantry) {
+                            sendSafe({ type: 'pantry_updated', pantry: out.pantry, receipt: out.receipt });
+                          }
+                        } catch (pErr) {
+                          resultPayload = {
+                            ok: false,
+                            error: 'FIRESTORE_ERROR',
+                            message: pErr instanceof Error ? pErr.message : 'Firestore operation failed.',
+                          };
+                        }
+                      }
+                      if (liveSession && call.id && safeName) {
+                        try {
+                          liveSession.sendToolResponse({
+                            functionResponses: [
+                              {
+                                id: call.id,
+                                name: safeName,
+                                response: resultPayload,
+                              },
+                            ],
+                          });
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    })();
+                    continue;
+                  }
+
                   sendSafe({ type: 'tool_action', name: safeName, args: safeArgs });
                   if (liveSession && call.id && safeName) {
                     try {

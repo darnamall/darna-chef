@@ -22,7 +22,7 @@ import { BrandLogo } from './BrandLogo';
 import { scaleIngredientQuantity } from '../lib/calculations';
 import { apiRequest, ApiError } from '../lib/api';
 import { useHayaVoice, VoiceErrorCode } from '../hooks/useHayaVoice';
-import { useHayaLive, HayaLiveToolAction } from '../hooks/useHayaLive';
+import { useHayaLive, HayaLiveToolAction, LivePantryReceipt, LiveRecipeCatalogSummary } from '../hooks/useHayaLive';
 import { HayaLivePanel } from './HayaLivePanel';
 import { detectTextLanguage, parseCookingVoiceCommand } from '../lib/voiceCommands';
 
@@ -33,6 +33,9 @@ interface CookingModeProps {
   chefName: string;
   userName?: string;
   pantry: PantryItem[];
+  recipeCatalog?: LiveRecipeCatalogSummary[];
+  getAuthToken?: () => Promise<string | null>;
+  onPantrySynced?: (nextPantry: PantryItem[], receipt?: LivePantryReceipt) => void;
   onClose: () => void;
   onConfirmDeductions: (
     deductions: Array<{ normalizedKey: string; name: string; quantity: number; unit: Unit }>
@@ -195,6 +198,9 @@ export const CookingMode: React.FC<CookingModeProps> = ({
   chefName,
   userName,
   pantry,
+  recipeCatalog,
+  getAuthToken,
+  onPantrySynced,
   onClose,
   onConfirmDeductions,
 }) => {
@@ -281,6 +287,11 @@ export const CookingMode: React.FC<CookingModeProps> = ({
       tips: recipe.tips[language],
     },
     onToolAction: handleLiveToolAction,
+    recipeCatalog,
+    getAuthToken,
+    onPantryUpdated: (nextPantry, receipt) => {
+      onPantrySynced?.(nextPantry, receipt);
+    },
   });
   liveRef.current = { isActive: live.isActive };
 
@@ -353,9 +364,21 @@ export const CookingMode: React.FC<CookingModeProps> = ({
       const curIdx = stepIdxRef.current;
 
       try {
-        const res = await apiRequest<{ reply: string }>('/api/chef/chat', {
+        let authToken: string | null = null;
+        try {
+          authToken = getAuthToken ? await getAuthToken() : null;
+        } catch {
+          authToken = null;
+        }
+        const res = await apiRequest<{
+          reply: string;
+          pantryMutated?: boolean;
+          pantry?: PantryItem[];
+          receipts?: LivePantryReceipt[];
+        }>('/api/chef/chat', {
           method: 'POST',
-          timeoutMs: 22000,
+          timeoutMs: 32000,
+          authToken,
           body: {
             message: clean,
             history: [],
@@ -380,8 +403,14 @@ export const CookingMode: React.FC<CookingModeProps> = ({
               ),
               tips: recipe.tips[language],
             },
+            recipeCatalog,
           },
         });
+
+        if (Array.isArray(res.pantry)) {
+          const mut = (res.receipts || []).find((r) => r && r.ok && ['add', 'update', 'consume', 'return', 'remove'].includes(r.action));
+          onPantrySynced?.(res.pantry, res.pantryMutated ? mut : undefined);
+        }
 
         const answer = (res.reply || '').trim() || cv.fallbackErr;
         setHayaAnswer({ q: clean, a: answer });
@@ -395,7 +424,7 @@ export const CookingMode: React.FC<CookingModeProps> = ({
         setAskingHaya(false);
       }
     },
-    [askingHaya, chefName, cv.fallbackErr, language, pantry, recipe, servings, steps, t.units, userName, voice]
+    [askingHaya, chefName, cv.fallbackErr, getAuthToken, language, onPantrySynced, pantry, recipe, recipeCatalog, servings, steps, t.units, userName, voice]
   );
 
   // Voice command router for hands-free Derja / FR / EN control

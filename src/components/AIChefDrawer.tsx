@@ -17,9 +17,13 @@ import { BrandLogo } from './BrandLogo';
 import { isExpiringSoon } from '../lib/calculations';
 import { ApiError, apiRequest } from '../lib/api';
 import { useHayaVoice, VoiceErrorCode, VoiceLangMode } from '../hooks/useHayaVoice';
-import { useHayaLive } from '../hooks/useHayaLive';
+import { useHayaLive, LivePantryReceipt, LiveRecipeCatalogSummary } from '../hooks/useHayaLive';
 import { HayaLivePanel } from './HayaLivePanel';
 import { detectTextLanguage } from '../lib/voiceCommands';
+
+interface DrawerMessage extends ChatMessage {
+  receipts?: LivePantryReceipt[];
+}
 
 export interface ActiveRecipeContext {
   title: string;
@@ -37,6 +41,9 @@ interface AIChefDrawerProps {
   isOpen: boolean;
   profile: UserProfile;
   pantry: PantryItem[];
+  recipeCatalog?: LiveRecipeCatalogSummary[];
+  getAuthToken?: () => Promise<string | null>;
+  onPantrySynced?: (nextPantry: PantryItem[], receipt?: LivePantryReceipt) => void;
   prefillPrompt?: string | null;
   activeRecipe?: ActiveRecipeContext | null;
   onPrefillConsumed?: () => void;
@@ -145,6 +152,9 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
   isOpen,
   profile,
   pantry,
+  recipeCatalog,
+  getAuthToken,
+  onPantrySynced,
   prefillPrompt,
   activeRecipe = null,
   onPrefillConsumed,
@@ -154,7 +164,7 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
   const vc = VOICE_COPY[profile.language] || VOICE_COPY.fr;
   const chefName = profile.chefName || t.defaultChefName;
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
+  const [messages, setMessages] = useState<DrawerMessage[]>(() => [
     {
       id: 'welcome',
       role: 'model',
@@ -166,7 +176,7 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const messagesRef = useRef<ChatMessage[]>(messages);
+  const messagesRef = useRef<DrawerMessage[]>(messages);
   const sendMessageRef = useRef<(text: string, fromVoice?: boolean) => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -188,6 +198,11 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
       pantrySummary: pantry.map((p) => `${p.name} (${p.quantity} ${p.unit})`),
     },
     activeRecipe: activeRecipe || null,
+    recipeCatalog,
+    getAuthToken,
+    onPantryUpdated: (nextPantry, receipt) => {
+      onPantrySynced?.(nextPantry, receipt);
+    },
   });
 
   const voice = useHayaVoice({
@@ -256,9 +271,22 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
       setLoading(true);
 
       try {
-        const data = await apiRequest<{ reply: string }>('/api/chef/chat', {
+        let authToken: string | null = null;
+        try {
+          authToken = getAuthToken ? await getAuthToken() : null;
+        } catch {
+          authToken = null;
+        }
+
+        const data = await apiRequest<{
+          reply: string;
+          pantryMutated?: boolean;
+          pantry?: PantryItem[];
+          receipts?: LivePantryReceipt[];
+        }>('/api/chef/chat', {
           method: 'POST',
-          timeoutMs: 25000,
+          timeoutMs: 35000,
+          authToken,
           body: {
             message: clean,
             history: messagesRef.current.slice(-8).map((m) => ({ role: m.role, text: m.text })),
@@ -275,13 +303,28 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
               expiringSoon: pantry.filter((p) => isExpiringSoon(p.expirationDate, 4)).map((p) => p.name),
             },
             activeRecipe: activeRecipe || null,
+            recipeCatalog,
           },
         });
+
+        const replyReceipts = Array.isArray(data.receipts) ? data.receipts.filter((r) => r && r.ok) : [];
+        if (Array.isArray(data.pantry)) {
+          const lastMutation = [...replyReceipts]
+            .reverse()
+            .find((r) => ['add', 'update', 'consume', 'return', 'remove'].includes(r.action));
+          onPantrySynced?.(data.pantry, data.pantryMutated ? lastMutation : undefined);
+        }
 
         const replyText = (data.reply || '').trim() || t.chef.aiUnavailable;
         setMessages((prev) => [
           ...prev,
-          { id: `m_${Date.now()}`, role: 'model', text: replyText, timestamp: new Date().toISOString() },
+          {
+            id: `m_${Date.now()}`,
+            role: 'model',
+            text: replyText,
+            timestamp: new Date().toISOString(),
+            receipts: replyReceipts.length > 0 ? replyReceipts : undefined,
+          },
         ]);
 
         // Auto-speak Haya's answer when voice input was used (unless muted)
@@ -307,7 +350,9 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
     [
       activeRecipe,
       chefName,
+      getAuthToken,
       loading,
+      onPantrySynced,
       pantry,
       profile.allergies,
       profile.city,
@@ -316,6 +361,7 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
       profile.goal,
       profile.householdSize,
       profile.language,
+      recipeCatalog,
       t.chef.aiUnavailable,
       vc.networkErr,
       vc.timeoutErr,
@@ -516,6 +562,18 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
                 >
                   {msg.text}
                 </div>
+                {msg.receipts && msg.receipts.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {msg.receipts.map((rc, idx) => (
+                      <span
+                        key={`${msg.id}_rc_${idx}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E8F4EE] border border-[#0A3D2E]/20 text-[11px] font-semibold text-[#0A3D2E]"
+                      >
+                        ✓ {rc.summary}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {msg.role === 'model' && (
                   <button
                     type="button"

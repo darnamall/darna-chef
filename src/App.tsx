@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   BookOpen,
@@ -76,6 +76,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { RecipeDetailModal } from './components/RecipeDetailModal';
 import { CookingMode } from './components/CookingMode';
 import { AIChefDrawer, ActiveRecipeContext } from './components/AIChefDrawer';
+import type { LivePantryReceipt, LiveRecipeCatalogSummary } from './hooks/useHayaLive';
 import { RecipeSuggestionModal } from './components/RecipeSuggestionModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { apiRequest } from './lib/api';
@@ -453,7 +454,48 @@ function DarnaChefApp() {
     showToast(t.shopping.addedToPantry);
   };
 
-  // Pantry actions with traceable transaction history
+  // Pantry actions with traceable transaction history & real error reporting
+  const getAuthToken = useCallback(async () => {
+    if (!fbUser) return null;
+    try {
+      return await fbUser.getIdToken();
+    } catch {
+      return null;
+    }
+  }, [fbUser]);
+
+  const recipeCatalogSummaries = useMemo<LiveRecipeCatalogSummary[]>(
+    () =>
+      RECIPES.map((r) => ({
+        id: r.id,
+        title: r.title[profile.language],
+        cuisine: r.cuisine,
+        servings: r.servings,
+        ingredients: r.ingredients.map((ing) => ({
+          normalizedKey: ing.normalizedKey,
+          name: ing.name[profile.language],
+          quantity: ing.quantity,
+          unit: ing.unit,
+        })),
+      })),
+    [profile.language]
+  );
+
+  const handleHayaPantrySynced = useCallback(
+    (nextPantry: PantryItem[], receipt?: LivePantryReceipt) => {
+      setPantry(nextPantry);
+      if (receipt?.ok && ['add', 'update', 'consume', 'return', 'remove'].includes(receipt.action)) {
+        showToast(receipt.summary);
+        if (fbUser) {
+          void fetchPantryTransactions(fbUser.uid)
+            .then((txs) => setTransactions(txs))
+            .catch(() => {});
+        }
+      }
+    },
+    [fbUser, showToast]
+  );
+
   const recordTx = async (tx: Omit<PantryTransaction, 'id' | 'createdAt'>) => {
     const entry: PantryTransaction = {
       id: `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -461,7 +503,13 @@ function DarnaChefApp() {
       createdAt: new Date().toISOString(),
     };
     setTransactions((prev) => [entry, ...prev].slice(0, 120));
-    if (fbUser) await addPantryTransactionCloud(fbUser.uid, entry).catch(() => {});
+    if (fbUser) {
+      try {
+        await addPantryTransactionCloud(fbUser.uid, entry);
+      } catch {
+        // Transaction ledger write failed — pantry item error is surfaced on primary write
+      }
+    }
   };
 
   const handleAddPantryItem = async (
@@ -475,8 +523,21 @@ function DarnaChefApp() {
       if (exBase.group === addBase.group) {
         const nextQty = existing.unit === item.unit ? roundNice(existing.quantity + item.quantity) : roundNice((exBase.qty + addBase.qty) / toBaseUnit(1, existing.unit).qty);
         const updated = { ...existing, quantity: nextQty, expirationDate: item.expirationDate || existing.expirationDate };
+        if (fbUser) {
+          try {
+            await upsertPantryItem(fbUser.uid, updated, true);
+          } catch {
+            showToast(
+              profile.language === 'tn'
+                ? 'ما نجّمتش نحفظ التغيير في المونة توّة.'
+                : profile.language === 'en'
+                ? 'Could not save pantry change right now.'
+                : 'Impossible d’enregistrer la modification du garde-manger.'
+            );
+            return;
+          }
+        }
         setPantry((prev) => prev.map((p) => (p.id === existing.id ? updated : p)));
-        if (fbUser) await upsertPantryItem(fbUser.uid, updated, true).catch(() => {});
         await recordTx({ itemName: existing.name, type: txType, delta: item.quantity, unit: item.unit });
         return;
       }
@@ -486,8 +547,21 @@ function DarnaChefApp() {
       id: `pn_${item.normalizedKey.slice(0, 20)}_${Date.now().toString(36)}`,
       ...item,
     };
+    if (fbUser) {
+      try {
+        await upsertPantryItem(fbUser.uid, newItem, false);
+      } catch {
+        showToast(
+              profile.language === 'tn'
+                ? 'ما نجّمتش نحفظ التغيير في المونة توّة.'
+                : profile.language === 'en'
+                ? 'Could not save pantry change right now.'
+                : 'Impossible d’enregistrer la modification du garde-manger.'
+            );
+        return;
+      }
+    }
     setPantry((prev) => [newItem, ...prev]);
-    if (fbUser) await upsertPantryItem(fbUser.uid, newItem, false).catch(() => {});
     await recordTx({ itemName: newItem.name, type: txType, delta: newItem.quantity, unit: newItem.unit });
   };
 
@@ -499,14 +573,40 @@ function DarnaChefApp() {
   ) => {
     const nextQty = Math.max(0, roundNice(item.quantity + delta));
     const updated = { ...item, quantity: nextQty };
+    if (fbUser) {
+      try {
+        await upsertPantryItem(fbUser.uid, updated, true);
+      } catch {
+        showToast(
+              profile.language === 'tn'
+                ? 'ما نجّمتش نحفظ التغيير في المونة توّة.'
+                : profile.language === 'en'
+                ? 'Could not save pantry change right now.'
+                : 'Impossible d’enregistrer la modification du garde-manger.'
+            );
+        return;
+      }
+    }
     setPantry((prev) => prev.map((p) => (p.id === item.id ? updated : p)));
-    if (fbUser) await upsertPantryItem(fbUser.uid, updated, true).catch(() => {});
     await recordTx({ itemName: item.name, type: txType, delta, unit: item.unit, note });
   };
 
   const handleDeletePantryItem = async (itemId: string) => {
+    if (fbUser) {
+      try {
+        await deletePantryItemCloud(fbUser.uid, itemId);
+      } catch {
+                showToast(
+          profile.language === 'tn'
+            ? 'ما نجّمتش نحذف المكوّن توّة.'
+            : profile.language === 'en'
+            ? 'Could not remove pantry item right now.'
+            : 'Impossible de supprimer l’ingrédient du garde-manger.'
+        );
+        return;
+      }
+    }
     setPantry((prev) => prev.filter((p) => p.id !== itemId));
-    if (fbUser) await deletePantryItemCloud(fbUser.uid, itemId).catch(() => {});
   };
 
   // Confirm deductions after cooking finishes
@@ -947,6 +1047,9 @@ function DarnaChefApp() {
           chefName={profile.chefName || t.defaultChefName}
           userName={profile.displayName}
           pantry={pantry}
+          recipeCatalog={recipeCatalogSummaries}
+          getAuthToken={getAuthToken}
+          onPantrySynced={handleHayaPantrySynced}
           onClose={() => setCookingSession(null)}
           onConfirmDeductions={handleConfirmCookingDeductions}
         />
@@ -956,6 +1059,9 @@ function DarnaChefApp() {
         isOpen={aiChefOpen}
         profile={profile}
         pantry={pantry}
+        recipeCatalog={recipeCatalogSummaries}
+        getAuthToken={getAuthToken}
+        onPantrySynced={handleHayaPantrySynced}
         prefillPrompt={aiChefPrefill}
         activeRecipe={aiChefRecipeContext}
         onPrefillConsumed={() => setAiChefPrefill(null)}

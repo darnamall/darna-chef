@@ -1,7 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { buildWsUrl } from '../lib/api';
-import { Language } from '../types';
+import { Language, PantryItem, Unit } from '../types';
 import { matchWakeOrControl, playCueTone } from '../lib/wakeWord';
+
+export interface LiveRecipeCatalogSummary {
+  id: string;
+  title: string;
+  cuisine: string;
+  servings: number;
+  ingredients: Array<{
+    normalizedKey: string;
+    name: string;
+    quantity: number;
+    unit: Unit;
+  }>;
+}
+
+export interface LivePantryReceipt {
+  action: string;
+  ok: boolean;
+  summary: string;
+  itemName?: string;
+  delta?: number;
+  unit?: Unit;
+}
 
 export type HayaLiveState =
   | 'off'
@@ -140,7 +162,10 @@ export interface UseHayaLiveOptions {
   chefName: string;
   profileContext?: HayaLiveProfileContext;
   activeRecipe?: HayaLiveRecipeContext | null;
+  recipeCatalog?: LiveRecipeCatalogSummary[];
+  getAuthToken?: () => Promise<string | null>;
   onToolAction?: (action: HayaLiveToolAction) => void;
+  onPantryUpdated?: (pantry: PantryItem[], receipt?: LivePantryReceipt) => void;
 }
 
 export function useHayaLive({
@@ -148,7 +173,10 @@ export function useHayaLive({
   chefName,
   profileContext,
   activeRecipe,
+  recipeCatalog,
+  getAuthToken,
   onToolAction,
+  onPantryUpdated,
 }: UseHayaLiveOptions) {
   const [liveState, setLiveState] = useState<HayaLiveState>('off');
   const [pace, setPace] = useState<HayaSpeakingPace>('normal');
@@ -182,6 +210,9 @@ export function useHayaLive({
   const profileRef = useRef(profileContext);
   const recipeRef = useRef(activeRecipe);
   const onToolActionRef = useRef(onToolAction);
+  const onPantryUpdatedRef = useRef(onPantryUpdated);
+  const getAuthTokenRef = useRef(getAuthToken);
+  const recipeCatalogRef = useRef(recipeCatalog);
   const hayaAccumRef = useRef('');
   const lastLevelEmitRef = useRef(0);
   const contextSignatureRef = useRef('');
@@ -196,6 +227,9 @@ export function useHayaLive({
   profileRef.current = profileContext;
   recipeRef.current = activeRecipe;
   onToolActionRef.current = onToolAction;
+  onPantryUpdatedRef.current = onPantryUpdated;
+  getAuthTokenRef.current = getAuthToken;
+  recipeCatalogRef.current = recipeCatalog;
 
   const supportsWakeWord = typeof window !== 'undefined' && Boolean(getSpeechRecognitionCtor());
   const supportsMic =
@@ -550,16 +584,27 @@ export function useHayaLive({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            language: langRef.current,
-            chefName: chefNameRef.current,
-            pace: paceRef.current,
-            profileContext: profileRef.current,
-            activeRecipe: recipeRef.current,
-          })
-        );
+        void (async () => {
+          let authToken: string | null = null;
+          try {
+            authToken = getAuthTokenRef.current ? await getAuthTokenRef.current() : null;
+          } catch {
+            authToken = null;
+          }
+          if (ws.readyState !== WebSocket.OPEN) return;
+          ws.send(
+            JSON.stringify({
+              type: 'start',
+              language: langRef.current,
+              chefName: chefNameRef.current,
+              pace: paceRef.current,
+              authToken: authToken || undefined,
+              profileContext: profileRef.current,
+              activeRecipe: recipeRef.current,
+              recipeCatalog: recipeCatalogRef.current,
+            })
+          );
+        })();
       };
 
       ws.onmessage = (event) => {
@@ -637,6 +682,15 @@ export function useHayaLive({
             return;
           }
           onToolActionRef.current?.({ name, args });
+          return;
+        }
+
+        if (type === 'pantry_updated' && Array.isArray(msg.pantry)) {
+          const receipt =
+            msg.receipt && typeof msg.receipt === 'object'
+              ? (msg.receipt as LivePantryReceipt)
+              : undefined;
+          onPantryUpdatedRef.current?.(msg.pantry as PantryItem[], receipt);
           return;
         }
 
