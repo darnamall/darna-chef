@@ -1,6 +1,6 @@
 {
   "name": "DARNA CHEF",
   "description": "بنّة الدار في كل وصفة — Le chef intelligent de votre maison. Assistant culinaire tunisien et international intelligent.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

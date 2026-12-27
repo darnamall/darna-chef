@@ -3,6 +3,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Radio,
   RotateCcw,
   Send,
   Square,
@@ -16,6 +17,8 @@ import { BrandLogo } from './BrandLogo';
 import { isExpiringSoon } from '../lib/calculations';
 import { ApiError, apiRequest } from '../lib/api';
 import { useHayaVoice, VoiceErrorCode, VoiceLangMode } from '../hooks/useHayaVoice';
+import { useHayaLive } from '../hooks/useHayaLive';
+import { HayaLivePanel } from './HayaLivePanel';
 import { detectTextLanguage } from '../lib/voiceCommands';
 
 export interface ActiveRecipeContext {
@@ -170,6 +173,23 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
     messagesRef.current = messages;
   }, [messages]);
 
+  const [livePanelOpen, setLivePanelOpen] = useState(false);
+
+  const live = useHayaLive({
+    language: profile.language,
+    chefName,
+    profileContext: {
+      userName: profile.displayName,
+      householdSize: profile.householdSize,
+      goal: profile.goal,
+      dietaryPreferences: profile.dietaryPreferences,
+      allergies: profile.allergies,
+      city: profile.city,
+      pantrySummary: pantry.map((p) => `${p.name} (${p.quantity} ${p.unit})`),
+    },
+    activeRecipe: activeRecipe || null,
+  });
+
   const voice = useHayaVoice({
     language: profile.language,
     onFinalTranscript: (transcript) => {
@@ -199,8 +219,10 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
   // Stop voice cleanly whenever drawer closes
   useEffect(() => {
     if (!isOpen) {
+      live.stopLive();
       voice.stopListening();
       voice.stopSpeaking();
+      setLivePanelOpen(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -344,6 +366,28 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                onClick={() => {
+                  const next = !livePanelOpen;
+                  setLivePanelOpen(next);
+                  if (next) {
+                    voice.stopListening();
+                    voice.stopSpeaking();
+                  } else {
+                    live.stopLive();
+                  }
+                }}
+                aria-label="Live Voice"
+                className={`h-9 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
+                  livePanelOpen || live.isActive
+                    ? 'bg-[#DFB968] text-[#06291F]'
+                    : 'bg-[#FAF7F0]/10 text-[#DFB968] hover:bg-[#FAF7F0]/20'
+                }`}
+              >
+                <Radio className={`w-3.5 h-3.5 ${live.isActive ? 'animate-pulse' : ''}`} />
+                <span>Live</span>
+              </button>
+              <button
+                type="button"
                 onClick={voice.toggleMute}
                 aria-label={voice.isMuted ? vc.unmute : vc.mute}
                 title={voice.isMuted ? vc.unmute : vc.mute}
@@ -354,8 +398,10 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  live.stopLive();
                   voice.stopListening();
                   voice.stopSpeaking();
+                  setLivePanelOpen(false);
                   onClose();
                 }}
                 aria-label={t.profile.close}
@@ -420,6 +466,37 @@ export const AIChefDrawer: React.FC<AIChefDrawerProps> = ({
             </div>
           )}
         </div>
+
+        {/* Real-Time Hands-Free Live Panel (when toggled on) */}
+        {(livePanelOpen || live.isActive) && (
+          <div className="px-3 pt-3 bg-[#FAF7F0]">
+            <HayaLivePanel
+              language={profile.language}
+              chefName={chefName}
+              liveState={live.liveState}
+              isMuted={live.isMuted}
+              micLevel={live.micLevel}
+              pace={live.pace}
+              userTranscript={live.userTranscript}
+              hayaTranscript={live.hayaTranscript}
+              errorMessage={live.errorMessage}
+              supportsWakeWord={live.supportsWakeWord}
+              onStart={() => {
+                voice.stopListening();
+                voice.stopSpeaking();
+                void live.startLive();
+              }}
+              onStop={live.stopLive}
+              onToggleMute={live.toggleMute}
+              onInterrupt={live.interrupt}
+              onQuiet={() => live.enterQuietMode(true)}
+              onWake={() => live.wakeUp()}
+              onRepeat={live.repeatLast}
+              onChangePace={live.changePace}
+              compact
+            />
+          </div>
+        )}
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">

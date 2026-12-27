@@ -1,10 +1,18 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
+import http from 'http';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  FunctionDeclaration,
+  GoogleGenAI,
+  LiveServerMessage,
+  Modality,
+  Type,
+} from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -256,11 +264,165 @@ app.get('/api/health', (_req, res) => {
     aiConfigured: aiReady,
     voiceTtsConfigured: aiReady,
     voiceTranscribeConfigured: aiReady,
+    liveVoiceConfigured: aiReady,
     weatherProvider: 'open-meteo',
     prayerProvider: 'aladhan',
     allowedOriginsCount: ALLOWED_ORIGINS.size,
   });
 });
+
+interface LiveRecipePayload {
+  title?: string;
+  servings?: number;
+  currentStepNumber?: number;
+  totalSteps?: number;
+  currentStepText?: string;
+  previousSteps?: string[];
+  remainingSteps?: string[];
+  prepMinutes?: number;
+  cookMinutes?: number;
+  ingredients?: string[];
+  tips?: string[];
+}
+
+interface LiveSessionInitPayload {
+  language?: string;
+  chefName?: string;
+  pace?: 'slow' | 'normal' | 'fast';
+  profileContext?: {
+    userName?: string;
+    householdSize?: number;
+    goal?: string;
+    dietaryPreferences?: string[];
+    allergies?: string[];
+    city?: string;
+    pantrySummary?: string[];
+  };
+  activeRecipe?: LiveRecipePayload | null;
+}
+
+const LIVE_COOKING_TOOLS: FunctionDeclaration[] = [
+  {
+    name: 'advanceStep',
+    description: 'Move the user forward to the next step in the active recipe.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'previousStep',
+    description: 'Move the user back to the previous step in the active recipe.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'repeatStep',
+    description: 'Highlight or repeat the current cooking step.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'setTimer',
+    description: 'Start a cooking countdown timer for the specified number of seconds.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        seconds: {
+          type: Type.NUMBER,
+          description: 'Duration in seconds (between 5 and 10800).',
+        },
+      },
+      required: ['seconds'],
+    },
+  },
+  {
+    name: 'pauseTimer',
+    description: 'Pause the active cooking countdown timer.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'resumeTimer',
+    description: 'Resume the paused cooking countdown timer.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: 'enterQuietMode',
+    description:
+      'Stop speaking immediately and put Haya into quiet wake-word standby when the user asks her to be quiet, stop talking, or stay silent.',
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+];
+
+function buildHayaLiveSystemInstruction(payload: LiveSessionInitPayload): string {
+  const lang = payload.language === 'tn' || payload.language === 'en' ? payload.language : 'fr';
+  const chefName = String(payload.chefName || (lang === 'tn' ? 'هيا' : 'Haya')).slice(0, 40);
+  const pace = payload.pace === 'slow' || payload.pace === 'fast' ? payload.pace : 'normal';
+  const profile = payload.profileContext || {};
+
+  const paceLine =
+    pace === 'slow'
+      ? 'Speaking pace: SLOW, calm, deliberate, with short pauses so the cook can follow hands-free.'
+      : pace === 'fast'
+      ? 'Speaking pace: BRISK and energetic, concise answers with no filler.'
+      : 'Speaking pace: natural, warm, conversational kitchen pace.';
+
+  const base = getLangInstruction(lang, chefName);
+  const rules = [
+    base,
+    '',
+    'REAL-TIME VOICE CONVERSATION RULES:',
+    '- You are cooking side by side with the user in real time. Speak in short, warm, natural sentences (usually 1–3 sentences).',
+    '- Never output markdown symbols, bullet lists, or asterisks because your words are spoken aloud.',
+    '- When the user asks to go next, previous, repeat, set/pause/resume a timer, or asks you to be quiet ("be quiet", "stop talking", "chut", "tais-toi", "اسكتي", "وقّفي"), call the matching tool immediately.',
+    '- If the user asks you to be quiet, call enterQuietMode right away and give at most a tiny 2-word acknowledgement.',
+    '- If you hear unrelated background chatter not addressed to cooking, stay brief and natural without interrupting unnecessarily.',
+    '- Always stay anchored to the exact active recipe context below — never lose track of the current step, ingredients, or previous questions.',
+    paceLine,
+  ];
+
+  const userBits: string[] = [];
+  if (profile.userName) userBits.push(`User name: ${String(profile.userName).slice(0, 50)}`);
+  if (profile.householdSize) userBits.push(`Household: ${Number(profile.householdSize)} people`);
+  if (Array.isArray(profile.allergies) && profile.allergies.length) {
+    userBits.push(`Allergies to avoid: ${profile.allergies.slice(0, 12).join(', ')}`);
+  }
+  if (Array.isArray(profile.dietaryPreferences) && profile.dietaryPreferences.length) {
+    userBits.push(`Preferences: ${profile.dietaryPreferences.slice(0, 10).join(', ')}`);
+  }
+  if (Array.isArray(profile.pantrySummary) && profile.pantrySummary.length) {
+    userBits.push(`Pantry: ${profile.pantrySummary.slice(0, 20).join(', ')}`);
+  }
+  if (userBits.length) {
+    rules.push('', 'USER CONTEXT:', ...userBits.map((l) => `- ${l}`));
+  }
+
+  const recipe = payload.activeRecipe;
+  if (recipe && typeof recipe.title === 'string' && recipe.title.trim()) {
+    rules.push(
+      '',
+      'ACTIVE RECIPE CONTEXT:',
+      `- Dish: ${recipe.title.slice(0, 120)} (${Number(recipe.servings) || 4} servings)`,
+      recipe.prepMinutes != null || recipe.cookMinutes != null
+        ? `- Time: ${Number(recipe.prepMinutes) || 0} min prep, ${Number(recipe.cookMinutes) || 0} min cook`
+        : ''
+    );
+    if (Array.isArray(recipe.ingredients) && recipe.ingredients.length) {
+      rules.push(`- Ingredients: ${recipe.ingredients.slice(0, 25).map((x) => String(x).slice(0, 100)).join('; ')}`);
+    }
+    if (Array.isArray(recipe.previousSteps) && recipe.previousSteps.length) {
+      rules.push(`- Previous steps already done: ${recipe.previousSteps.slice(-4).map((x) => String(x).slice(0, 160)).join(' -> ')}`);
+    }
+    if (recipe.currentStepText) {
+      rules.push(
+        `- CURRENT STEP (${Number(recipe.currentStepNumber) || 1}/${Number(recipe.totalSteps) || 1}): ${String(recipe.currentStepText).slice(0, 320)}`
+      );
+    }
+    if (Array.isArray(recipe.remainingSteps) && recipe.remainingSteps.length) {
+      rules.push(`- Remaining steps ahead: ${recipe.remainingSteps.slice(0, 6).map((x) => String(x).slice(0, 160)).join(' -> ')}`);
+    }
+    if (Array.isArray(recipe.tips) && recipe.tips.length) {
+      rules.push(`- Chef tips: ${recipe.tips.slice(0, 3).map((x) => String(x).slice(0, 180)).join(' | ')}`);
+    }
+  }
+
+  return rules.filter(Boolean).join('\n');
+}
 
 // DARNA AI CHEF conversational endpoint (supports active recipe context for hands-free cooking)
 app.post('/api/chef/chat', async (req, res) => {
@@ -979,7 +1141,278 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  const liveWss = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 });
+  const activeLiveByIp = new Map<string, number>();
+
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '').split('?')[0];
+    if (pathname !== '/api/chef/live') {
+      // Do not intercept unrelated upgrade requests
+      return;
+    }
+
+    const origin = (req.headers.origin || '').replace(/\/+$/, '');
+    if (origin && !ALLOWED_ORIGINS.has(origin)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nOrigin not allowed');
+      socket.destroy();
+      return;
+    }
+
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local')
+      .split(',')[0]
+      .trim();
+    const count = activeLiveByIp.get(clientIp) || 0;
+    if (count >= 4) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/plain\r\n\r\nToo many live sessions');
+      socket.destroy();
+      return;
+    }
+
+    liveWss.handleUpgrade(req, socket, head, (ws) => {
+      liveWss.emit('connection', ws, req, clientIp);
+    });
+  });
+
+  liveWss.on('connection', (clientWs: WebSocket, _req: http.IncomingMessage, clientIp: string) => {
+    const ipKey = clientIp || 'local';
+    activeLiveByIp.set(ipKey, (activeLiveByIp.get(ipKey) || 0) + 1);
+
+    let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
+    let isStarting = false;
+    let closed = false;
+    let idleTimer: NodeJS.Timeout | null = null;
+
+    const sendSafe = (obj: Record<string, unknown>) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.send(JSON.stringify(obj));
+        } catch {
+          // ignore send errors on closing socket
+        }
+      }
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        sendSafe({ type: 'closed', reason: 'idle_timeout' });
+        clientWs.close();
+      }, 10 * 60 * 1000);
+    };
+
+    const closeGeminiSession = () => {
+      if (liveSession) {
+        try {
+          liveSession.close();
+        } catch {
+          // ignore
+        }
+        liveSession = null;
+      }
+    };
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      closeGeminiSession();
+      const remaining = (activeLiveByIp.get(ipKey) || 1) - 1;
+      if (remaining <= 0) activeLiveByIp.delete(ipKey);
+      else activeLiveByIp.set(ipKey, remaining);
+    };
+
+    resetIdleTimer();
+
+    clientWs.on('message', async (raw) => {
+      resetIdleTimer();
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = String(msg.type || '');
+
+      if (type === 'start') {
+        if (isStarting || liveSession) return;
+        const liveAi = getGeminiAudioClient();
+        if (!liveAi) {
+          sendSafe({
+            type: 'error',
+            code: 'GEMINI_NOT_CONFIGURED',
+            message: 'Real-time voice requires GEMINI_API_KEY configured on the server.',
+          });
+          return;
+        }
+        isStarting = true;
+        try {
+          const initPayload: LiveSessionInitPayload = {
+            language: typeof msg.language === 'string' ? msg.language : 'fr',
+            chefName: typeof msg.chefName === 'string' ? msg.chefName : 'Haya',
+            pace: msg.pace === 'slow' || msg.pace === 'fast' ? msg.pace : 'normal',
+            profileContext:
+              msg.profileContext && typeof msg.profileContext === 'object'
+                ? (msg.profileContext as LiveSessionInitPayload['profileContext'])
+                : undefined,
+            activeRecipe:
+              msg.activeRecipe && typeof msg.activeRecipe === 'object'
+                ? (msg.activeRecipe as LiveRecipePayload)
+                : null,
+          };
+
+          const session = await liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              tools: [{ functionDeclarations: LIVE_COOKING_TOOLS }],
+              systemInstruction: buildHayaLiveSystemInstruction(initPayload),
+            },
+            callbacks: {
+              onmessage: (message: LiveServerMessage) => {
+                if (closed) return;
+                const sc = message.serverContent;
+                if (sc?.inputTranscription?.text) {
+                  sendSafe({ type: 'input_transcript', text: sc.inputTranscription.text });
+                }
+                if (sc?.outputTranscription?.text) {
+                  sendSafe({ type: 'output_transcript', text: sc.outputTranscription.text });
+                }
+                for (const part of sc?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data) {
+                    sendSafe({ type: 'audio', data: part.inlineData.data });
+                  }
+                }
+                if (sc?.interrupted) {
+                  sendSafe({ type: 'interrupted' });
+                }
+                if (sc?.turnComplete) {
+                  sendSafe({ type: 'turn_complete' });
+                }
+                for (const call of message.toolCall?.functionCalls ?? []) {
+                  const safeName = String(call.name || '');
+                  const safeArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
+                  sendSafe({ type: 'tool_action', name: safeName, args: safeArgs });
+                  if (liveSession && call.id && safeName) {
+                    try {
+                      liveSession.sendToolResponse({
+                        functionResponses: [
+                          {
+                            id: call.id,
+                            name: safeName,
+                            response: { result: 'ok' },
+                          },
+                        ],
+                      });
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+              },
+              onerror: (e) => {
+                console.error('[DARNA CHEF Live API error]', e?.message || e);
+                sendSafe({
+                  type: 'error',
+                  code: 'LIVE_UPSTREAM_ERROR',
+                  message: 'Live voice session encountered a connection issue.',
+                });
+              },
+              onclose: () => {
+                if (!closed) {
+                  sendSafe({ type: 'closed', reason: 'upstream_closed' });
+                }
+                liveSession = null;
+              },
+            },
+          });
+
+          if (closed) {
+            session.close();
+            return;
+          }
+          liveSession = session;
+          sendSafe({ type: 'ready' });
+        } catch (err) {
+          console.error('[DARNA CHEF Live connect failed]', err instanceof Error ? err.message : err);
+          sendSafe({
+            type: 'error',
+            code: 'LIVE_CONNECT_FAILED',
+            message: 'Unable to start real-time voice session right now.',
+          });
+        } finally {
+          isStarting = false;
+        }
+        return;
+      }
+
+      if (type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0 && msg.data.length < 80_000) {
+        if (!liveSession) return;
+        try {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } catch {
+          // ignore if session closing
+        }
+        return;
+      }
+
+      if (type === 'text' && typeof msg.text === 'string' && msg.text.trim().length > 0) {
+        if (!liveSession) return;
+        try {
+          liveSession.sendRealtimeInput({ text: msg.text.trim().slice(0, 1200) });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (type === 'context_update') {
+        if (!liveSession) return;
+        try {
+          const updatePayload: LiveSessionInitPayload = {
+            language: typeof msg.language === 'string' ? msg.language : 'fr',
+            chefName: typeof msg.chefName === 'string' ? msg.chefName : 'Haya',
+            pace: msg.pace === 'slow' || msg.pace === 'fast' ? msg.pace : 'normal',
+            profileContext:
+              msg.profileContext && typeof msg.profileContext === 'object'
+                ? (msg.profileContext as LiveSessionInitPayload['profileContext'])
+                : undefined,
+            activeRecipe:
+              msg.activeRecipe && typeof msg.activeRecipe === 'object'
+                ? (msg.activeRecipe as LiveRecipePayload)
+                : null,
+          };
+          liveSession.sendContextUpdate({
+            systemInstruction: buildHayaLiveSystemInstruction(updatePayload),
+          });
+        } catch {
+          // ignore if context update fails
+        }
+        return;
+      }
+
+      if (type === 'stop') {
+        closeGeminiSession();
+        sendSafe({ type: 'closed', reason: 'client_stopped' });
+      }
+    });
+
+    clientWs.on('close', cleanup);
+    clientWs.on('error', cleanup);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`DARNA CHEF server running on http://localhost:${PORT}`);
   });
 }

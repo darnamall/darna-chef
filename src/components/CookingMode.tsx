@@ -22,6 +22,8 @@ import { BrandLogo } from './BrandLogo';
 import { scaleIngredientQuantity } from '../lib/calculations';
 import { apiRequest, ApiError } from '../lib/api';
 import { useHayaVoice, VoiceErrorCode } from '../hooks/useHayaVoice';
+import { useHayaLive, HayaLiveToolAction } from '../hooks/useHayaLive';
+import { HayaLivePanel } from './HayaLivePanel';
 import { detectTextLanguage, parseCookingVoiceCommand } from '../lib/voiceCommands';
 
 interface CookingModeProps {
@@ -223,6 +225,64 @@ export const CookingMode: React.FC<CookingModeProps> = ({
       void handleCommandRef.current(transcript);
     },
   });
+
+  // Build full real-time recipe snapshot (previous steps, current step, remaining steps)
+  const scaledIngredientLines = recipe.ingredients.map(
+    (ing) =>
+      `${ing.name[language]}: ${scaleIngredientQuantity(ing.quantity, recipe.servings, servings)} ${t.units[ing.unit]}`
+  );
+
+  const handleLiveToolAction = useCallback(
+    (action: HayaLiveToolAction) => {
+      if (action.name === 'advanceStep') {
+        setStepIdx((i) => Math.min(steps.length - 1, i + 1));
+      } else if (action.name === 'previousStep') {
+        setStepIdx((i) => Math.max(0, i - 1));
+      } else if (action.name === 'repeatStep') {
+        const curText = steps[stepIdxRef.current];
+        if (curText && !liveRef.current?.isActive) {
+          void voice.speak(curText, language, true);
+        }
+      } else if (action.name === 'setTimer') {
+        const secs = Number(action.args?.seconds);
+        if (Number.isFinite(secs) && secs >= 5) {
+          setSecondsLeft(Math.min(10800, Math.round(secs)));
+          setTimerRunning(true);
+        }
+      } else if (action.name === 'pauseTimer') {
+        setTimerRunning(false);
+      } else if (action.name === 'resumeTimer') {
+        setTimerRunning(true);
+      }
+    },
+    [language, steps, voice]
+  );
+
+  const liveRef = useRef<{ isActive: boolean } | null>(null);
+  const live = useHayaLive({
+    language,
+    chefName,
+    profileContext: {
+      userName: userName || '',
+      householdSize: servings,
+      pantrySummary: pantry.map((p) => `${p.name} (${p.quantity} ${p.unit})`),
+    },
+    activeRecipe: {
+      title: recipe.title[language],
+      servings,
+      currentStepNumber: stepIdx + 1,
+      totalSteps: steps.length,
+      currentStepText: steps[stepIdx],
+      previousSteps: steps.slice(0, stepIdx),
+      remainingSteps: steps.slice(stepIdx + 1),
+      prepMinutes: recipe.prepMinutes,
+      cookMinutes: recipe.cookMinutes,
+      ingredients: scaledIngredientLines,
+      tips: recipe.tips[language],
+    },
+    onToolAction: handleLiveToolAction,
+  });
+  liveRef.current = { isActive: live.isActive };
 
   // Request Screen Wake Lock so the screen stays on while cooking hands-free
   useEffect(() => {
@@ -460,6 +520,7 @@ export const CookingMode: React.FC<CookingModeProps> = ({
           <button
             type="button"
             onClick={() => {
+              live.stopLive();
               voice.stopListening();
               voice.stopSpeaking();
               onClose();
@@ -509,7 +570,33 @@ export const CookingMode: React.FC<CookingModeProps> = ({
             )}
           </div>
 
-          {/* Hands-Free Haya Voice Assistant Bar */}
+          {/* Real-Time Hands-Free Haya Live Companion */}
+          <HayaLivePanel
+            language={language}
+            chefName={chefName}
+            liveState={live.liveState}
+            isMuted={live.isMuted}
+            micLevel={live.micLevel}
+            pace={live.pace}
+            userTranscript={live.userTranscript}
+            hayaTranscript={live.hayaTranscript}
+            errorMessage={live.errorMessage}
+            supportsWakeWord={live.supportsWakeWord}
+            onStart={() => {
+              voice.stopListening();
+              voice.stopSpeaking();
+              void live.startLive();
+            }}
+            onStop={live.stopLive}
+            onToggleMute={live.toggleMute}
+            onInterrupt={live.interrupt}
+            onQuiet={() => live.enterQuietMode(true)}
+            onWake={() => live.wakeUp()}
+            onRepeat={live.repeatLast}
+            onChangePace={live.changePace}
+          />
+
+          {/* Manual Voice Command & Text Question Fallback Bar */}
           <div className="rounded-2xl bg-[#0A3D2E] border border-[#DFB968]/25 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
