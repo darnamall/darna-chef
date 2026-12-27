@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { getTranslations } from '../i18n/translations';
 import { daysUntilExpiration, normalizeIngredientKey } from '../lib/calculations';
+import { ApiError, apiRequest } from '../lib/api';
 
 interface PantryViewProps {
   profile: UserProfile;
@@ -79,23 +80,27 @@ export const PantryView: React.FC<PantryViewProps> = ({
     setNlError(null);
     setProposed(null);
     try {
-      const res = await fetch('/api/chef/parse-pantry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: nlInput.trim(),
-          language: profile.language,
-          currentPantry: items.map((i) => ({ id: i.id, name: i.name, quantity: i.quantity, unit: i.unit })),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setNlError(data.error === 'GEMINI_NOT_CONFIGURED' ? t.chef.aiUnavailable : data.message || t.chef.aiUnavailable);
+      const data = await apiRequest<{ summary?: string; changes?: ProposedPantryChange[] }>(
+        '/api/chef/parse-pantry',
+        {
+          method: 'POST',
+          timeoutMs: 25000,
+          body: {
+            text: nlInput.trim(),
+            language: profile.language,
+            currentPantry: items.map((i) => ({ id: i.id, name: i.name, quantity: i.quantity, unit: i.unit })),
+          },
+        }
+      );
+      setProposed({ summary: data.summary || '', changes: Array.isArray(data.changes) ? data.changes : [] });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'GEMINI_NOT_CONFIGURED') {
+        setNlError(t.chef.aiUnavailable);
+      } else if (err instanceof ApiError) {
+        setNlError(err.message || t.chef.aiUnavailable);
       } else {
-        setProposed({ summary: data.summary || '', changes: Array.isArray(data.changes) ? data.changes : [] });
+        setNlError(t.chef.aiUnavailable);
       }
-    } catch {
-      setNlError(t.chef.aiUnavailable);
     } finally {
       setAnalyzing(false);
     }

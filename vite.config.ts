@@ -6,44 +6,59 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const rootDir = import.meta.dirname;
   return {
+    base: '/',
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['assets/aistudio/file_0000000026989210b281feb4912bf610_b2d44cb7.png'],
+        includeAssets: [
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
           name: 'DARNA CHEF',
           short_name: 'DARNA CHEF',
-          description: 'بنّة الدار في كل وصفة — Le chef intelligent de votre maison.',
+          description: 'Le chef intelligent de votre maison — Cuisine tunisienne authentique avec Haya.',
           theme_color: '#0A3D2E',
           background_color: '#FAF7F0',
           display: 'standalone',
           start_url: '/',
           scope: '/',
-          dir: 'rtl',
-          lang: 'ar-TN',
+          dir: 'ltr',
+          lang: 'fr',
           icons: [
             {
-              src: '/assets/aistudio/file_0000000026989210b281feb4912bf610_b2d44cb7.png',
+              src: '/pwa-192x192.png',
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable.svg',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
-              type: 'image/svg+xml',
+              type: 'image/png',
               purpose: 'maskable',
             },
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['images/dishes/**'],
+          globIgnores: ['images/dishes/**', 'assets/aistudio/**'],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /\/images\/dishes\/.*/i,
@@ -51,7 +66,7 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'dish-photos-cache',
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 160,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
@@ -102,8 +117,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -117,7 +132,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bookmark, CheckCircle2, ChefHat, Clock, ExternalLink, Flag, MapPin, Minus, Plus, ShoppingCart, X } from 'lucide-react';
+import { Bookmark, CheckCircle2, ChefHat, Clock, ExternalLink, Flag, MapPin, MessageCircle, Minus, Plus, ShoppingCart, X } from 'lucide-react';
 import { Language, PantryItem, Recipe, RecipeReviewNote, ShoppingItem } from '../types';
 import { getTranslations } from '../i18n/translations';
 import { RecipePhoto } from './RecipePhoto';
@@ -22,6 +22,7 @@ interface RecipeDetailModalProps {
   onToggleSave: (recipeId: string) => void;
   onAddIngredientsToShopping: (items: Array<Omit<ShoppingItem, 'id' | 'purchased' | 'addedToPantry'>>) => void;
   onStartCooking: (recipe: Recipe, servings: number) => void;
+  onAskHaya?: (recipe: Recipe, servings: number) => void;
 }
 
 export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
@@ -35,6 +36,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   onToggleSave,
   onAddIngredientsToShopping,
   onStartCooking,
+  onAskHaya,
 }) => {
   const t = getTranslations(language);
   const [servings, setServings] = useState(Math.max(1, initialServings || recipe.servings));
@@ -271,6 +273,17 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
               <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-[#C6973B] text-[#C6973B]' : ''}`} />
               <span>{isSaved ? t.recipes.saved : t.recipes.save}</span>
             </button>
+
+            {onAskHaya && (
+              <button
+                type="button"
+                onClick={() => onAskHaya(recipe, servings)}
+                className="min-h-[48px] px-4 rounded-xl border border-[#0A3D2E]/30 bg-white text-[#0A3D2E] text-sm font-semibold inline-flex items-center gap-2 hover:bg-[#F3EEE3] transition-colors"
+              >
+                <MessageCircle className="w-4 h-4 text-[#9C6812]" />
+                <span>{chefName}</span>
+              </button>
+            )}
           </div>
 
           {/* Serving Calculator */}

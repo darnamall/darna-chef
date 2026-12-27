@@ -714,7 +714,7 @@ const dict = {
       beverages: 'Boissons',
     },
     regional: {
-      title: 'اكتشف بنّة الجهات التونسية',
+      title: 'Découvrez les saveurs des régions tunisiennes',
       subtitle: 'Voyagez à travers les 24 gouvernorats : spécialités d’origine, pains traditionnels, douceurs et terroirs.',
       openAtlas: 'Carte des 24 gouvernorats',
       allGovernorates: 'Tous les gouvernorats (24)',
@@ -1098,7 +1098,7 @@ const dict = {
       beverages: 'Beverages',
     },
     regional: {
-      title: 'اكتشف بنّة الجهات التونسية',
+      title: 'Discover Tunisia’s Regional Flavors',
       subtitle: 'Explore Tunisia’s 24 governorates: authentic origins, regional breads, sweets, and local pantry staples.',
       openAtlas: '24-Governorate Map',
       allGovernorates: 'All governorates (24)',
@@ -1163,5 +1163,5 @@ const dict = {
 export type Translations = (typeof dict)['tn'];
 
 export function getTranslations(lang: Language) {
-  return dict[lang] || dict.tn;
+  return dict[lang] || dict.fr;
 }

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DARNA CHEF</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var path = l.pathname || '/';
+        var search = l.search || '';
+        var hash = l.hash || '';
+        var target = path + search + hash;
+        if (target && target !== '/' && target.indexOf('//') !== 0) {
+          l.replace('/?p=' + encodeURIComponent(target));
+        } else {
+          l.replace('/');
+        }
+      })();
+    </script>
+  </head>
+  <body style="background:#FAF7F0;color:#13221C;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+    <p>Redirection vers DARNA CHEF…</p>
+  </body>
+</html>

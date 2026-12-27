@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, ClipboardList, LogIn, LogOut, PlusCircle, ShieldCheck } from 'lucide-react';
 import { Goal, Language, Recipe, RecipeSuggestion, SuggestionStatus, UserProfile } from '../types';
 import { getTranslations, LANGUAGE_META } from '../i18n/translations';
@@ -119,6 +119,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [dietText, setDietText] = useState(profile.dietaryPreferences.join(', '));
   const [savedToast, setSavedToast] = useState(false);
 
+  // Sync form inputs whenever profile updates asynchronously (e.g., after Firestore cloud sign-in)
+  useEffect(() => {
+    setChefName(profile.chefName);
+    setDisplayName(profile.displayName);
+    setHouseholdSize(profile.householdSize);
+    setCity(profile.city);
+    setGoal(profile.goal);
+    setAllergiesText(profile.allergies.join(', '));
+    setDietText(profile.dietaryPreferences.join(', '));
+  }, [profile]);
+
   const savedRecipes = recipes.filter((r) => profile.savedRecipeIds.includes(r.id));
 
   const handleSave = (e: React.FormEvent) => {
@@ -222,7 +233,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             />
           </div>
           <div>
-            <label className="block text-xs text-[#52625B] mb-1">{t.brandName} · Name</label>
+            <label className="block text-xs text-[#52625B] mb-1">
+              {profile.language === 'fr'
+                ? 'Votre prénom / nom'
+                : profile.language === 'en'
+                ? 'Your name'
+                : 'اسمك'}
+            </label>
             <input
               type="text"
               maxLength={80}

@@ -10,27 +10,48 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '8mb' }));
 
-// Permit browser API calls from the standalone GitHub Pages custom domain.
-// Keep the allowlist narrow; no wildcard CORS is used.
-const allowedOrigins = new Set([
+// Security headers & strict origin-allowlist CORS (never wildcard '*')
+const DEFAULT_ALLOWED_ORIGINS = [
   'https://chef.darnamall.tn',
+  'https://darnamall.github.io',
+  'https://darna-chef-1079084107652.europe-west2.run.app',
+  'http://localhost:3000',
   'http://localhost:5173',
-]);
+];
+const envAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const appUrlOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+const ALLOWED_ORIGINS = new Set(
+  [...DEFAULT_ALLOWED_ORIGINS, ...envAllowedOrigins, ...(appUrlOrigin ? [appUrlOrigin] : [])]
+);
+
 app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
   const origin = req.headers.origin;
-  if (origin && allowedOrigins.has(origin)) {
+  if (origin && ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Max-Age', '86400');
   }
+
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(origin && allowedOrigins.has(origin) ? 204 : 403);
+    if (origin && !ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) {
+      return res.status(403).json({ error: 'CORS_ORIGIN_DENIED' });
+    }
+    return res.status(204).end();
   }
-  next();
+  return next();
 });
-app.use(express.json({ limit: '6mb' }));
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
@@ -140,53 +161,108 @@ function isAuthorizedOwner(token: VerifiedFirebaseToken | null): boolean {
   );
 }
 
-// Shared Gemini client (server-side only)
-function getGeminiClient(): GoogleGenAI | null {
+// Shared Gemini clients (server-side only)
+function getGeminiApiKey(): string | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  return apiKey;
+}
+
+const initialGeminiKey = getGeminiApiKey();
+let sharedAi: GoogleGenAI | null = initialGeminiKey
+  ? new GoogleGenAI({
+      apiKey: initialGeminiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+// Dedicated v1beta client for Gemini TTS (gemini-3.8-flash-lite-tts) & transcription (gemini-3.5-transcribe)
+let sharedAudioAi: GoogleGenAI | null = initialGeminiKey
+  ? new GoogleGenAI({
+      apiKey: initialGeminiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+function getGeminiClient(): GoogleGenAI | null {
+  const key = getGeminiApiKey();
+  if (!key) return null;
+  if (!sharedAi) {
+    sharedAi = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return sharedAi;
+}
+
+function getGeminiAudioClient(): GoogleGenAI | null {
+  const key = getGeminiApiKey();
+  if (!key) return null;
+  if (!sharedAudioAi) {
+    sharedAudioAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return sharedAudioAi;
+}
+
+function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>~]+/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function getLangInstruction(lang: string, chefName: string): string {
-  const safeName = (chefName || 'هيا').slice(0, 40);
+  const safeName = (chefName || 'Haya').slice(0, 40);
   if (lang === 'fr') {
-    return `Tu es ${safeName}, la chef personnelle intelligente de l'application DARNA CHEF ("Le chef intelligent de votre maison").
-Tu parles UNIQUEMENT en français naturel, chaleureux, clair et encourageant. Ne mélange pas les langues sauf si l'utilisateur le demande explicitement.
-Présente-toi avec ton prénom (${safeName}) quand c'est pertinent.
-Tu maîtrises la cuisine tunisienne et internationale, la nutrition sportive, la planification de repas, le Ramadan et l'anti-gaspillage.
+    return `Tu es ${safeName}, l'assistante culinaire féminine personnelle et intelligente de l'application DARNA CHEF ("Le chef intelligent de votre maison").
+L'identité officielle de l'assistante de l'application est Haya, et l'utilisateur a choisi de t'appeler "${safeName}". Utilise systématiquement le prénom "${safeName}" pour te présenter ou signer tes réponses.
+Personnalité : chaleureuse, patiente, encourageante, précise, experte en cuisine tunisienne traditionnelle (des 24 gouvernorats) et internationale.
+Langue : réponds UNIQUEMENT en français naturel et fluide (sauf si l'utilisateur écrit ou parle explicitement dans une autre langue, auquel cas adapte-toi à sa langue).
+Style vocal : donne des réponses concises, claires et faciles à écouter pendant la cuisson.
 Règle importante : ne présente jamais de valeurs nutritionnelles générées par IA comme des faits certifiés — précise toujours clairement quand ce sont des estimations.`;
   }
   if (lang === 'en') {
-    return `You are ${safeName}, the intelligent personal chef assistant inside DARNA CHEF.
-Speak ONLY in natural, warm, encouraging English. Do not mix languages unless explicitly asked.
-Use your personalized name (${safeName}) naturally.
-You are expert in Tunisian and international cuisine, sports nutrition, meal planning, Ramadan meals, and reducing food waste.
+    return `You are ${safeName}, the warm, intelligent female personal cooking assistant inside DARNA CHEF.
+The official assistant identity is Haya, and the user chose to call you "${safeName}". Always use "${safeName}" naturally when referring to yourself.
+Speak ONLY in natural, warm, encouraging English (unless the user explicitly speaks another language — then match their language).
+You deeply know traditional Tunisian cuisine across all 24 governorates as well as international recipes, cooking techniques, ingredient substitutions, meal planning, Ramadan meals, and food waste reduction.
+Keep answers concise and easy to follow while cooking hands-free.
 Important rule: never present AI-generated nutritional figures as verified facts — always clearly label them as estimates.`;
   }
-  return `إنتِ "${safeName}"، الشيف الشخصية الذكية متاع تطبيق DARNA CHEF ("بنّة الدار في كل وصفة").
-احكي كان بالدارجة التونسية الطبيعية، الواضحة، الدافية والمحترمة المكتوبة بالحروف العربية.
-ما تخلّطش بين اللغات (لا فرنسي لا أنجلي) إلا كان المستخدم يطلب صراحة. استعمل مفردات تونسية مألوفة (كيما: كسكسي، بريك، لبلابي، ملوخية، عجة، طاجين، بنّة، يلا نطيّبوا، شوية، مغرفة، كاس).
-استعمل اسمك "${safeName}" وقت تحكي مع المستخدم.
-إنتِ خبيرة في الماكلة التونسية والعالمية، التغذية الرياضية، برنامج الوجبات، رمضان، وكيفاش نستعملوا المكونات اللي في الدار وما نضيّعوش الماكلة.
+  return `إنتِ "${safeName}"، الشيف المساعدة الذكية متاع تطبيق DARNA CHEF ("بنّة الدار في كل وصفة").
+الهوية الرسمية للمساعدة هي "هيا"، والمستخدم اختار يناديك "${safeName}". استعمل ديما الاسم "${safeName}" كي تحكي على روحك.
+شخصيتك: دافية، صبورة، ذكية، مشجّعة، ومتقنة للطبخ التونسي الأصيل متاع الـ 24 ولاية والطبخ العالمي.
+احكي كان بالدارجة التونسية الطبيعية والواضحة المكتوبة بالحروف العربية (إلا إذا المستخدم طلب لغة أخرى، وقتها جاوبو بلغتو).
+استعمل مفردات تونسية مألوفة (كيما: كسكسي، بريك، لبلابي، ملوخية، عجة، طاجين، بنّة، يلا نطيّبوا، شوية، مغرفة، كاس، غاز، نار هادية).
+خلّي إجاباتك واضحة، مختصرة، وساهلة باش تتسمع وإنتِ تطيّب في الكوجينة.
 قاعدة مهمة: أي أرقام متاع سعرات أو بروتين تعطيهوم، وضّح ديما اللي هوما تقديرات تقريبية وموش قياسات طبية مؤكّدة.`;
 }
 
 // Health check
 app.get('/api/health', (_req, res) => {
+  const aiReady = Boolean(getGeminiClient());
   res.json({
     ok: true,
-    aiConfigured: Boolean(getGeminiClient()),
+    aiConfigured: aiReady,
+    voiceTtsConfigured: aiReady,
+    voiceTranscribeConfigured: aiReady,
     weatherProvider: 'open-meteo',
     prayerProvider: 'aladhan',
+    allowedOriginsCount: ALLOWED_ORIGINS.size,
   });
 });
 
-// DARNA AI CHEF conversational endpoint
+// DARNA AI CHEF conversational endpoint (supports active recipe context for hands-free cooking)
 app.post('/api/chef/chat', async (req, res) => {
   const ai = getGeminiClient();
   if (!ai) {
@@ -200,27 +276,57 @@ app.post('/api/chef/chat', async (req, res) => {
     const {
       message,
       history = [],
-      language = 'tn',
-      chefName = 'هيا',
+      language = 'fr',
+      chefName = 'Haya',
       profileContext = {},
+      activeRecipe = null,
     } = req.body ?? {};
 
     if (!message || typeof message !== 'string' || message.trim().length === 0) {
       return res.status(400).json({ error: 'Message is required.' });
     }
 
-    const contextSummary = `User context:
-- Household size: ${profileContext.householdSize || 4}
-- Goal: ${profileContext.goal || 'balanced'}
-- Dietary preferences: ${(profileContext.dietaryPreferences || []).join(', ') || 'none'}
-- Allergies to avoid: ${(profileContext.allergies || []).join(', ') || 'none'}
-- City: ${profileContext.city || 'Tunis'}
-- Pantry items available: ${(profileContext.pantrySummary || []).slice(0, 30).join(', ') || 'not listed yet'}
-- Expiring soon: ${(profileContext.expiringSoon || []).slice(0, 10).join(', ') || 'none'}`;
+    const contextLines = [
+      'User context:',
+      `- User name: ${String(profileContext.userName || '').slice(0, 60) || 'not provided'}`,
+      `- Household size: ${Number(profileContext.householdSize) || 4}`,
+      `- Goal: ${String(profileContext.goal || 'balanced').slice(0, 40)}`,
+      `- Dietary preferences: ${Array.isArray(profileContext.dietaryPreferences) ? profileContext.dietaryPreferences.slice(0, 15).join(', ') || 'none' : 'none'}`,
+      `- Allergies to avoid: ${Array.isArray(profileContext.allergies) ? profileContext.allergies.slice(0, 20).join(', ') || 'none' : 'none'}`,
+      `- City: ${String(profileContext.city || 'Tunis').slice(0, 60)}`,
+      `- Pantry items available: ${Array.isArray(profileContext.pantrySummary) ? profileContext.pantrySummary.slice(0, 30).join(', ') || 'not listed yet' : 'not listed yet'}`,
+      `- Expiring soon: ${Array.isArray(profileContext.expiringSoon) ? profileContext.expiringSoon.slice(0, 10).join(', ') || 'none' : 'none'}`,
+    ];
 
-    const systemInstruction = `${getLangInstruction(language, chefName)}\n\n${contextSummary}`;
+    if (activeRecipe && typeof activeRecipe === 'object' && typeof activeRecipe.title === 'string') {
+      const safeIngredients = Array.isArray(activeRecipe.ingredients)
+        ? activeRecipe.ingredients.slice(0, 30).map((x: unknown) => String(x).slice(0, 120)).join('; ')
+        : '';
+      const safeTips = Array.isArray(activeRecipe.tips)
+        ? activeRecipe.tips.slice(0, 5).map((x: unknown) => String(x).slice(0, 200)).join(' | ')
+        : '';
+      contextLines.push(
+        '',
+        'ACTIVE COOKING SESSION (answer follow-up questions in this exact recipe context without losing track):',
+        `- Dish: ${String(activeRecipe.title).slice(0, 140)}`,
+        `- Servings: ${Number(activeRecipe.servings) || 4}`,
+        activeRecipe.currentStepNumber
+          ? `- Current step: ${Number(activeRecipe.currentStepNumber)} of ${Number(activeRecipe.totalSteps) || 1}`
+          : '',
+        activeRecipe.currentStepText
+          ? `- Current step instructions: ${String(activeRecipe.currentStepText).slice(0, 600)}`
+          : '',
+        activeRecipe.cookMinutes !== undefined
+          ? `- Cook time: ${Number(activeRecipe.cookMinutes)} min (Prep: ${Number(activeRecipe.prepMinutes) || 0} min)`
+          : '',
+        safeIngredients ? `- Scaled ingredients: ${safeIngredients}` : '',
+        safeTips ? `- Chef tips: ${safeTips}` : ''
+      );
+    }
 
-    const safeHistory = Array.isArray(history) ? history.slice(-8) : [];
+    const systemInstruction = `${getLangInstruction(language, chefName)}\n\n${contextLines.filter(Boolean).join('\n')}`;
+
+    const safeHistory = Array.isArray(history) ? history.slice(-10) : [];
     const inputParts: Array<{ type: 'user_input' | 'model_output'; content: Array<{ type: 'text'; text: string }> }> = [];
 
     for (const h of safeHistory) {
@@ -247,11 +353,152 @@ app.post('/api/chef/chat', async (req, res) => {
     });
 
     const reply = interaction.output_text?.trim() || '';
-    return res.json({ reply });
+    return res.json({ reply, chefName: String(chefName || 'Haya').slice(0, 40) });
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : 'Unknown error';
     console.error('[DARNA CHEF /api/chef/chat error]', errMsg);
     return res.status(500).json({ error: 'AI_REQUEST_FAILED', message: errMsg });
+  }
+});
+
+// HAYA natural female Text-to-Speech via Gemini 3.8 Flash Lite TTS (returns WAV 24kHz mono)
+app.post('/api/chef/tts', async (req, res) => {
+  const audioAi = getGeminiAudioClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: 'GEMINI_NOT_CONFIGURED',
+      message: 'Voice synthesis requires GEMINI_API_KEY configuration in server environment.',
+    });
+  }
+
+  try {
+    const { text, language = 'fr' } = req.body ?? {};
+    if (!text || typeof text !== 'string') {
+      return res.status(400).json({ error: 'Text is required.' });
+    }
+    const cleanText = stripMarkdownForSpeech(text).slice(0, 900);
+    if (!cleanText) {
+      return res.status(400).json({ error: 'Text is empty after formatting.' });
+    }
+
+    const langCode = language === 'en' ? 'en-US' : language === 'tn' ? 'ar-TN' : 'fr-FR';
+    const style =
+      language === 'en'
+        ? 'Warm, friendly, patient female home chef guiding someone in the kitchen'
+        : language === 'tn'
+        ? 'Warm, friendly, patient Tunisian female home chef speaking clearly and naturally'
+        : 'Voix féminine chaleureuse, patiente et claire d’une chef à la maison';
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: cleanText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style,
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: langCode,
+            voice: 'Kore',
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      return res.status(502).json({ error: 'TTS_EMPTY_AUDIO', message: 'No audio returned by voice service.' });
+    }
+
+    return res.json({
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+      voice: 'Kore',
+      language: langCode,
+    });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Unknown error';
+    console.error('[DARNA CHEF /api/chef/tts error]', errMsg);
+    return res.status(500).json({ error: 'TTS_FAILED', message: errMsg });
+  }
+});
+
+// HAYA audio transcription fallback via Gemini 3.5 Transcribe (for browsers lacking Web Speech API)
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/ogg',
+  'audio/m4a',
+  'audio/x-m4a',
+]);
+
+app.post('/api/chef/transcribe', async (req, res) => {
+  const audioAi = getGeminiAudioClient();
+  if (!audioAi) {
+    return res.status(503).json({
+      error: 'GEMINI_NOT_CONFIGURED',
+      message: 'Audio transcription requires GEMINI_API_KEY configuration in server environment.',
+    });
+  }
+
+  try {
+    const { audioBase64, mimeType = 'audio/webm', language = 'auto' } = req.body ?? {};
+    if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 32) {
+      return res.status(400).json({ error: 'Audio data is required.' });
+    }
+    if (audioBase64.length > 5_500_000) {
+      return res.status(413).json({ error: 'AUDIO_TOO_LARGE', message: 'Audio clip exceeds maximum size.' });
+    }
+
+    const normalizedMime = String(mimeType).split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_AUDIO_MIMES.has(normalizedMime)) {
+      return res.status(400).json({ error: 'UNSUPPORTED_AUDIO_TYPE', message: `Unsupported audio MIME type: ${normalizedMime}` });
+    }
+
+    const langHint =
+      language === 'tn'
+        ? 'The speaker is likely speaking Tunisian Arabic dialect (Derja). Transcribe faithfully in Arabic script without translating.'
+        : language === 'fr'
+        ? 'The speaker is likely speaking French. Transcribe faithfully in French.'
+        : language === 'en'
+        ? 'The speaker is likely speaking English. Transcribe faithfully in English.'
+        : 'Detect the language automatically (may be Tunisian Arabic dialect / Derja, French, or English) and transcribe faithfully in the original language without translating.';
+
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: normalizedMime,
+        },
+        {
+          type: 'text',
+          text: `${langHint} Return ONLY the transcribed spoken text.`,
+        },
+      ],
+      store: false,
+    });
+
+    const transcript = interaction.output_text?.trim() || '';
+    return res.json({ transcript });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Unknown error';
+    console.error('[DARNA CHEF /api/chef/transcribe error]', errMsg);
+    return res.status(500).json({ error: 'TRANSCRIBE_FAILED', message: errMsg });
   }
 });
 
@@ -654,6 +901,11 @@ app.get('/api/prayer-times', async (req, res) => {
     console.error('[DARNA CHEF /api/prayer-times error]', err instanceof Error ? err.message : err);
     return res.status(503).json({ available: false, error: 'Prayer times service unreachable.' });
   }
+});
+
+// Return JSON 404 for unknown API routes (never fall through to SPA index.html)
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'NOT_FOUND', message: 'API endpoint not found.' });
 });
 
 // Serve frontend

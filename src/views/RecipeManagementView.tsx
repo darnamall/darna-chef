@@ -14,6 +14,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { apiRequest } from '../lib/api';
 import {
   AIRecipeAnalysis,
   Language,
@@ -436,30 +437,30 @@ export const RecipeManagementView: React.FC<RecipeManagementViewProps> = ({
           governorates: r.governorateIds || [],
         }));
 
-      const resp = await fetch('/api/admin/analyze-suggestion', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          suggestion: {
-            originalName: editName || selected.originalName,
-            alternativeNames: editAltNames || selected.alternativeNames,
-            regionInfo: editRegion || selected.regionInfo,
-            cuisineHint: editCuisine,
-            description: editDesc || selected.description,
-            ingredients: editIng || selected.ingredients,
-            instructions: editSteps || selected.instructions,
-            notes: editNotes || selected.notes,
-            photoUrls: selected.photoUrls || [],
+      const data = await apiRequest<{ analysis?: AIRecipeAnalysis }>(
+        '/api/admin/analyze-suggestion',
+        {
+          method: 'POST',
+          timeoutMs: 30000,
+          authToken: token,
+          body: {
+            suggestion: {
+              originalName: editName || selected.originalName,
+              alternativeNames: editAltNames || selected.alternativeNames,
+              regionInfo: editRegion || selected.regionInfo,
+              cuisineHint: editCuisine,
+              description: editDesc || selected.description,
+              ingredients: editIng || selected.ingredients,
+              instructions: editSteps || selected.instructions,
+              notes: editNotes || selected.notes,
+              photoUrls: selected.photoUrls || [],
+            },
+            catalogCandidates: candidates,
           },
-          catalogCandidates: candidates,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.analysis) {
-        throw new Error(data.message || data.error || 'AI analysis failed.');
+        }
+      );
+      if (!data.analysis) {
+        throw new Error('AI analysis failed.');
       }
 
       const analysis = data.analysis as AIRecipeAnalysis;

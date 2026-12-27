@@ -1,6 +1,6 @@
 import React from 'react';
 
-export const OFFICIAL_LOGO_URL = '/assets/aistudio/file_0000000026989210b281feb4912bf610_b2d44cb7.png';
+export const OFFICIAL_LOGO_URL = '/pwa-512x512.png';
 
 interface BrandLogoProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';

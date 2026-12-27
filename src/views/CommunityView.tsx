@@ -3,6 +3,7 @@ import { Flag, GitBranch, Heart, MessageSquare, Plus, Sparkles, Star, UserPlus, 
 import { CommunityComment, CommunityRecipe, Difficulty, Unit, UserProfile } from '../types';
 import { getTranslations } from '../i18n/translations';
 import { BrandLogo } from '../components/BrandLogo';
+import { ApiError, apiRequest } from '../lib/api';
 
 interface CommunityViewProps {
   profile: UserProfile;
@@ -112,20 +113,28 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
     setDraftLoading(true);
     setDraftError(null);
     try {
-      const res = await fetch('/api/chef/draft-recipe', {
+      const data = await apiRequest<{
+        draft?: {
+          title?: string;
+          description?: string;
+          difficulty?: Difficulty;
+          prepMinutes?: number;
+          cookMinutes?: number;
+          servings?: number;
+          ingredients?: Array<{ name: string; quantity: number; unit: string }>;
+          steps?: string[];
+        };
+      }>('/api/chef/draft-recipe', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        timeoutMs: 30000,
+        body: {
           description: aiDesc.trim(),
           language: profile.language,
           imageBase64: photoPreview?.base64,
           imageMimeType: photoPreview?.mime,
-        }),
+        },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setDraftError(data.error === 'GEMINI_NOT_CONFIGURED' ? t.chef.aiUnavailable : data.message || t.chef.aiUnavailable);
-      } else if (data.draft) {
+      if (data.draft) {
         const d = data.draft;
         setTitle(d.title || title);
         setDescription(d.description || description);
@@ -134,15 +143,25 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         if (d.cookMinutes) setCookMinutes(Number(d.cookMinutes));
         if (d.servings) setServings(Number(d.servings));
         if (Array.isArray(d.ingredients)) {
-          setIngredientsText(d.ingredients.map((i: { name: string; quantity: number; unit: string }) => `${i.name} | ${i.quantity} | ${i.unit}`).join('\n'));
+          setIngredientsText(
+            d.ingredients
+              .map((i: { name: string; quantity: number; unit: string }) => `${i.name} | ${i.quantity} | ${i.unit}`)
+              .join('\n')
+          );
         }
         if (Array.isArray(d.steps)) {
           setStepsText(d.steps.join('\n'));
         }
         showToast(t.community.reviewBeforePublish);
       }
-    } catch {
-      setDraftError(t.chef.aiUnavailable);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'GEMINI_NOT_CONFIGURED') {
+        setDraftError(t.chef.aiUnavailable);
+      } else if (err instanceof ApiError) {
+        setDraftError(err.message || t.chef.aiUnavailable);
+      } else {
+        setDraftError(t.chef.aiUnavailable);
+      }
     } finally {
       setDraftLoading(false);
     }

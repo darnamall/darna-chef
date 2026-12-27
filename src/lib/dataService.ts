@@ -33,9 +33,9 @@ const LS_PREFIX = 'darna_chef_v1_';
 
 export const DEFAULT_LOCAL_PROFILE: UserProfile = {
   uid: 'guest',
-  displayName: 'دارنا',
-  chefName: 'هيا',
-  language: 'tn',
+  displayName: 'DARNA',
+  chefName: 'Haya',
+  language: 'fr',
   city: 'tunis',
   householdSize: 4,
   dietaryPreferences: [],
@@ -85,8 +85,8 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
     return {
       uid: d.uid,
       displayName: d.displayName || 'DARNA User',
-      chefName: d.chefName || 'هيا',
-      language: d.language || 'tn',
+      chefName: d.chefName || 'Haya',
+      language: d.language || 'fr',
       city: d.city || 'tunis',
       householdSize: d.householdSize || 4,
       dietaryPreferences: Array.isArray(d.dietaryPreferences) ? d.dietaryPreferences : [],
@@ -110,7 +110,7 @@ export async function saveUserProfileToCloud(profile: UserProfile, isCreate = fa
   const payload = {
     uid: profile.uid,
     displayName: profile.displayName.slice(0, 80) || 'DARNA User',
-    chefName: profile.chefName.slice(0, 40) || 'هيا',
+    chefName: profile.chefName.slice(0, 40) || 'Haya',
     language: profile.language,
     city: (profile.city || 'tunis').slice(0, 60),
     householdSize: Math.min(20, Math.max(1, Math.round(profile.householdSize || 4))),

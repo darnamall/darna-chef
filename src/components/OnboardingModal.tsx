@@ -57,7 +57,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Language selector (Default Tunisian Derja) */}
+          {/* Language selector (French default for new visitors) */}
           <div>
             <label className="block text-sm font-semibold text-[#0A3D2E] mb-2">
               {t.onboarding.chooseLanguage}
