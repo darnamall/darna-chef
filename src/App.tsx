@@ -178,6 +178,27 @@ function DarnaChefApp() {
       setAuthReady(true);
 
       if (user) {
+        // Resolve admin access independently from profile and kitchen data loading.
+        // A failure in an unrelated Firestore collection must never hide the Admin entry.
+        const adminAccessPromise = (async () => {
+          let serverAuthorized = false;
+          try {
+            const idToken = await user.getIdToken();
+            const statusResp = await fetch(`${API_BASE_URL}/api/admin/status`, {
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            if (statusResp.ok) {
+              const statusData = await statusResp.json() as { authorized?: boolean };
+              serverAuthorized = Boolean(statusData.authorized);
+            }
+          } catch (err) {
+            console.warn('[DARNA CHEF Admin Status]', err);
+          }
+
+          const adminDocOk = await checkIsAdminRecord(user.uid).catch(() => false);
+          setIsOwnerAdmin(serverAuthorized || adminDocOk);
+        })();
+
         try {
           let cloudProfile = await fetchUserProfile(user.uid);
           if (!cloudProfile) {
@@ -191,14 +212,13 @@ function DarnaChefApp() {
           }
           setProfile(cloudProfile);
 
-          const [cPantry, cTx, cShop, cPlans, cFollows, cMySugs, adminDocOk] = await Promise.all([
+          const [cPantry, cTx, cShop, cPlans, cFollows, cMySugs] = await Promise.all([
             fetchPantryItems(user.uid),
             fetchPantryTransactions(user.uid),
             fetchShoppingItems(user.uid),
             fetchMealPlans(user.uid),
             fetchFollows(user.uid),
             fetchMySuggestions(user.uid).catch(() => []),
-            checkIsAdminRecord(user.uid),
           ]);
           setPantry(cPantry);
           setTransactions(cTx);
@@ -206,25 +226,11 @@ function DarnaChefApp() {
           setMealPlans(cPlans);
           setFollowedUids(cFollows);
           setMySuggestions(cMySugs);
-
-          // Server-side cryptographic verification of Owner Admin ID token (never frontend email compare)
-          let serverAuthorized = false;
-          try {
-            const idToken = await user.getIdToken();
-            const statusResp = await fetch(`${API_BASE_URL}/api/admin/status`, {
-              headers: { Authorization: `Bearer ${idToken}` },
-            });
-            if (statusResp.ok) {
-              const statusData = await statusResp.json() as { authorized?: boolean };
-              serverAuthorized = Boolean(statusData.authorized);
-            }
-          } catch {
-            serverAuthorized = false;
-          }
-          setIsOwnerAdmin(serverAuthorized || adminDocOk);
         } catch (err) {
           console.error('[DARNA CHEF Cloud Sync]', err);
         }
+
+        await adminAccessPromise;
       } else {
         setIsOwnerAdmin(false);
         setMySuggestions([]);
