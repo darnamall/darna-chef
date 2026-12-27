@@ -7,11 +7,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
-  FunctionDeclaration,
   GoogleGenAI,
-  LiveServerMessage,
   Modality,
   Type,
+} from '@google/genai';
+import type {
+  FunctionDeclaration,
+  LiveServerMessage,
 } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -39,12 +41,31 @@ const ALLOWED_ORIGINS = new Set(
   [...DEFAULT_ALLOWED_ORIGINS, ...envAllowedOrigins, ...(appUrlOrigin ? [appUrlOrigin] : [])]
 );
 
+function isAllowedOrigin(origin: string | undefined, req: http.IncomingMessage): boolean {
+  if (!origin) return true;
+  const normalized = origin.replace(/\/+$/, '');
+  if (ALLOWED_ORIGINS.has(normalized)) return true;
+  try {
+    const originHost = new URL(normalized).host.toLowerCase();
+    const rawReqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (rawReqHost && originHost === rawReqHost) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) {
+  if (origin && isAllowedOrigin(origin, req)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -53,7 +74,7 @@ app.use((req, res, next) => {
   }
 
   if (req.method === 'OPTIONS') {
-    if (origin && !ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ''))) {
+    if (origin && !isAllowedOrigin(origin, req)) {
       return res.status(403).json({ error: 'CORS_ORIGIN_DENIED' });
     }
     return res.status(204).end();
@@ -1153,7 +1174,7 @@ export class ErrorOverlay extends HTMLElement {}
     }
 
     const origin = (req.headers.origin || '').replace(/\/+$/, '');
-    if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    if (origin && !isAllowedOrigin(origin, req)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\nOrigin not allowed');
       socket.destroy();
       return;
@@ -1212,9 +1233,20 @@ export class ErrorOverlay extends HTMLElement {}
       }
     };
 
+    const keepAliveTimer = setInterval(() => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, 25_000);
+
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      clearInterval(keepAliveTimer);
       if (idleTimer) {
         clearTimeout(idleTimer);
         idleTimer = null;
@@ -1328,10 +1360,15 @@ export class ErrorOverlay extends HTMLElement {}
                 });
               },
               onclose: () => {
+                liveSession = null;
                 if (!closed) {
                   sendSafe({ type: 'closed', reason: 'upstream_closed' });
+                  try {
+                    clientWs.close(1011, 'upstream_closed');
+                  } catch {
+                    // ignore
+                  }
                 }
-                liveSession = null;
               },
             },
           });

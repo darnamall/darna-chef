@@ -640,11 +640,26 @@ export function useHayaLive({
           return;
         }
 
+        if (type === 'closed') {
+          const reason = typeof msg.reason === 'string' ? msg.reason : '';
+          if (reason === 'idle_timeout' || reason === 'client_stopped') {
+            userStoppedRef.current = true;
+            stopPlayback();
+            stopWakeListener();
+            stopAudioCapture();
+            setLiveState('off');
+          }
+          return;
+        }
+
         if (type === 'error') {
           const code = typeof msg.code === 'string' ? msg.code : 'live_error';
           setErrorMessage(code);
-          if (code === 'GEMINI_NOT_CONFIGURED') {
+          if (code === 'GEMINI_NOT_CONFIGURED' || code === 'LIVE_CONNECT_FAILED') {
             userStoppedRef.current = true;
+            stopPlayback();
+            stopWakeListener();
+            stopAudioCapture();
             setLiveState('connection_lost');
           }
         }
@@ -669,12 +684,13 @@ export function useHayaLive({
             connectWebSocket(true);
           }, delayMs);
         } else {
+          stopAudioCapture();
           setLiveState('connection_lost');
           setErrorMessage((prev) => prev || 'connection_lost');
         }
       };
     },
-    [changePace, enqueuePcmChunk, enterQuietMode, startWakeListener, stopPlayback, stopWakeListener, supportsWakeWord]
+    [changePace, enqueuePcmChunk, enterQuietMode, startWakeListener, stopAudioCapture, stopPlayback, stopWakeListener, supportsWakeWord]
   );
 
   // Public entry point: requires explicit user click so browser grants mic cleanly
