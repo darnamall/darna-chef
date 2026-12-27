@@ -5,6 +5,7 @@ import { getTranslations, LANGUAGE_META } from '../i18n/translations';
 import { TUNISIA_CITIES } from '../data/cities';
 import { BrandLogo } from '../components/BrandLogo';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { LegalPages } from '../components/LegalPages';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -346,6 +347,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <PWAInstallButton language={profile.language} />
         </div>
       </div>
+
+      {/* Official legal and application information */}
+      <LegalPages language={profile.language} />
 
       {/* Owner Admin Entry (shown strictly when server-verified) */}
       {isOwnerAdmin && onOpenAdmin && (
